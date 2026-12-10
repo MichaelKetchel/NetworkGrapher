@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -136,32 +137,66 @@ def _backup_ssh_sync(
                 except Exception:  # noqa: BLE001
                     pass
 
+        if device_type == "tplink_jetstream":
+            # Resolve prompt once after session_preparation, then let the channel settle
+            time.sleep(0.3)
+            conn.clear_buffer()
+            if not conn.base_prompt:
+                conn.find_prompt()
+                time.sleep(0.3)
+                conn.clear_buffer()
+
         def _exec(c: str) -> str:
             if device_type == "tplink_jetstream":
+                prompt_pat = (
+                    rf"{re.escape(conn.base_prompt)}[ \t]*#"
+                    if conn.base_prompt
+                    else r"[^\r\n!#]+#"
+                )
+                # TP-Link JetStream configs always terminate with a standalone `end` line
+                # followed by the switch prompt; anchoring on `end` + prompt prevents stopping
+                # early on leftover prompts or `#` separator lines inside the config body.
+                is_cfg_cmd = "running-config" in c or "startup-config" in c
+                expect_pat = (
+                    rf"(?m)^end[ \t]*[\r\n]+{prompt_pat}" if is_cfg_cmd else rf"(?m)^{prompt_pat}"
+                )
                 for _attempt in range(2):
+                    time.sleep(0.3)
                     conn.clear_buffer()
-                    conn.find_prompt()
-                    prompt_re = (
-                        rf"(?m)^{re.escape(conn.base_prompt)}[ \t]*#"
-                        if conn.base_prompt
-                        else r"(?m)^[^\r\n!]+#"
-                    )
                     try:
                         res = conn.send_command(
                             c,
-                            expect_string=prompt_re,
+                            expect_string=expect_pat,
                             read_timeout=45,
-                            cmd_verify=True,
+                            cmd_verify=False,
                             strip_prompt=True,
                             strip_command=True,
                         )
                     except Exception:  # noqa: BLE001
+                        # Drain any in-flight output cleanly before retrying
+                        time.sleep(1.0)
                         conn.clear_buffer()
-                        res = conn.send_command(
-                            c, expect_string=prompt_re, read_timeout=45, cmd_verify=False
-                        )
-                    if res.strip():
-                        return res
+                        continue
+                    cleaned_try = res.strip()
+                    if not cleaned_try:
+                        time.sleep(0.5)
+                        continue
+                    if is_cfg_cmd:
+                        # Strip trailing prompt if strip_prompt left it on the last line
+                        lines = cleaned_try.splitlines()
+                        if lines and re.match(rf"^{prompt_pat}\s*$", lines[-1].strip()):
+                            lines.pop()
+                        # Drop any leading echoed command line
+                        if lines and c.lower() in lines[0].lower():
+                            lines.pop(0)
+                        # Ensure complete config framing (starts with `!` and ends with `end`)
+                        body = "\n".join(lines).strip()
+                        if body.startswith("!") and lines[-1].strip().lower() == "end":
+                            return body
+                        time.sleep(1.0)
+                        conn.clear_buffer()
+                        continue
+                    return cleaned_try
                 return ""
             return conn.send_command(c, read_timeout=45)
 
@@ -191,12 +226,20 @@ def _backup_ssh_sync(
     startup_cleaned = _clean_cli_config(startup_raw)
     startup_low = startup_cleaned.lower()
     has_unsaved: bool | None = None
+    # Sanity guard: if running config ends with `end`, require startup config to end with `end`
+    # too so a truncated SSH read never triggers a false-positive unsaved-config alert.
+    running_ends_cleanly = cleaned.rstrip().splitlines()[-1].strip().lower() == "end"
+    startup_ends_cleanly = (
+        bool(startup_cleaned)
+        and startup_cleaned.rstrip().splitlines()[-1].strip().lower() == "end"
+    )
     if (
         startup_cmd
         and startup_cleaned
         and "% invalid input detected" not in startup_low
         and "% incomplete command" not in startup_low
         and "error:" not in startup_low[:80]
+        and (not running_ends_cleanly or startup_ends_cleanly)
     ):
         has_unsaved = normalize_for_unsaved_compare(cleaned) != normalize_for_unsaved_compare(
             startup_cleaned
