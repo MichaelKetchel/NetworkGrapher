@@ -6,6 +6,13 @@ name: "Multi-Vendor Lab (Example)"
 description: "Example OPNsense firewall, Ruckus/Brocade ICX, TP-Link, and TRENDnet switches."
 read_only: true
 
+# Optional read-only NetBox reconciliation target (leave commented out if unused)
+# netbox:
+#   url: ${LAB_NETBOX_URL}
+#   token: ${LAB_NETBOX_TOKEN}
+#   site_slug: lab
+#   verify_ssl: false
+
 devices:
   - id: opnsense-fw
     hostname: opnsense-fw

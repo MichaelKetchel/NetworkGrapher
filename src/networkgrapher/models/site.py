@@ -61,6 +61,15 @@ class DeviceTarget(BaseModel):
     optional_args: dict[str, Any] = Field(default_factory=dict)
 
 
+class NetBoxConfig(BaseModel):
+    """Optional per-site read-only NetBox API connection settings."""
+
+    url: str
+    token: str
+    site_slug: str | None = None
+    verify_ssl: bool = False
+
+
 class SiteConfig(BaseModel):
     """Logical site / project boundary (e.g. 'work', 'home', 'demo')."""
 
@@ -69,6 +78,7 @@ class SiteConfig(BaseModel):
     description: str = ""
     read_only: bool = True
     devices: list[DeviceTarget] = Field(default_factory=list)
+    netbox: NetBoxConfig | None = None
 
 
 class SiteSummary(BaseModel):
@@ -80,6 +90,7 @@ class SiteSummary(BaseModel):
     read_only: bool
     device_count: int
     last_discovered_at: str | None = None
+    has_netbox: bool = False
 
 
 def list_site_files(sites_dir: Path) -> list[Path]:

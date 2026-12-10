@@ -12,6 +12,8 @@ from rich.table import Table
 from networkgrapher.config import settings
 from networkgrapher.discovery.collector import collect_site
 from networkgrapher.discovery.stitcher import build_topology_snapshot
+from networkgrapher.integrations.netbox_client import fetch_netbox_dataset
+from networkgrapher.integrations.netbox_diff import reconcile_snapshot_with_netbox
 from networkgrapher.models.site import load_all_sites
 from networkgrapher.storage.store import TopologyStore
 
@@ -81,6 +83,64 @@ def discover(site_id: str = typer.Argument("demo", help="Site ID from sites/<id>
         f"{len(snapshot.vlans)} VLANs, and {len(snapshot.subnets)} subnets.[/green]"
     )
     for warn in snapshot.warnings:
+        console.print(f"[yellow]Warning:[/yellow] {warn}")
+
+
+@app.command(name="netbox-audit")
+def netbox_audit(site_id: str = typer.Argument(..., help="Site ID from sites/<id>.yaml")) -> None:
+    """Run a strictly read-only reconciliation diff comparing latest snapshot against NetBox."""
+    loaded = load_all_sites(settings.sites_dir)
+    if site_id not in loaded:
+        console.print(f"[red]Unknown site '{site_id}'. Available: {', '.join(loaded.keys())}[/red]")
+        raise typer.Exit(1)
+
+    site = loaded[site_id]
+    if not site.netbox or not site.netbox.url or not site.netbox.token:
+        console.print(f"[red]Site '{site_id}' has no netbox.url / netbox.token configured.[/red]")
+        raise typer.Exit(1)
+
+    store = TopologyStore(settings.db_path)
+    snapshot = store.get_latest_snapshot(site_id)
+    if snapshot is None:
+        console.print(f"[red]No snapshot found for '{site_id}'. Run `networkgrapher discover {site_id}` first.[/red]")
+        raise typer.Exit(1)
+
+    console.print(f"[bold cyan]Auditing '{site.name}' against NetBox (READ-ONLY)...[/bold cyan]")
+    nb_data = asyncio.run(fetch_netbox_dataset(site.netbox))
+    report = reconcile_snapshot_with_netbox(snapshot, nb_data, site_filter=site.netbox.site_slug)
+
+    summary_tbl = Table(title=f"NetBox Reconciliation Summary — {site.name} (NetBox {report.netbox_version})")
+    summary_tbl.add_column("Category", style="cyan")
+    summary_tbl.add_column("Matched", justify="right", style="green")
+    summary_tbl.add_column("Drifted", justify="right", style="yellow")
+    summary_tbl.add_column("Live Only", justify="right", style="blue")
+    summary_tbl.add_column("NetBox Only", justify="right", style="dim")
+    for label, counts in (
+        ("Devices (DCIM)", report.summary.devices),
+        ("VMs / LXCs", report.summary.vms),
+        ("Cables", report.summary.cables),
+        ("VLANs", report.summary.vlans),
+        ("Prefixes", report.summary.prefixes),
+    ):
+        summary_tbl.add_row(
+            label,
+            str(counts.matched),
+            str(counts.drifted),
+            str(counts.live_only),
+            str(counts.netbox_only),
+        )
+    console.print(summary_tbl)
+
+    for dev in report.devices:
+        if dev.status != "matched":
+            detail = "; ".join(f"{d.field}: live={d.live_value} vs nb={d.netbox_value}" for d in dev.diffs)
+            if dev.missing_interfaces_in_netbox:
+                missing_str = f"{len(dev.missing_interfaces_in_netbox)} ports missing in NetBox"
+                detail = f"{detail}; {missing_str}" if detail else missing_str
+            name = dev.live_hostname or dev.netbox_name or "?"
+            console.print(f"  [yellow][Device/{dev.status}][/yellow] {name} {f'— {detail}' if detail else ''}")
+
+    for warn in report.warnings:
         console.print(f"[yellow]Warning:[/yellow] {warn}")
 
 

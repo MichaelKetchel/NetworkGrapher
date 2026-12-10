@@ -70,6 +70,9 @@ Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus 
   - [x] Poll Proxmox API token (read-only `PVEAuditor` role) for cluster nodes, physical NICs/bonds, VLAN-aware Linux/OVS bridges, and QEMU VMs / LXC containers
 - [x] **Collapsible / Toggleable Edge Layer in UI:**
   - [x] Toggle to show/hide hypervisors & guests without cluttering the core network view, with Top-Down / Left-to-Right layout switching and spined child packing
+- [ ] **Toggleable Client / End-Device Layer (Future Read-Only Expansion):**
+  - [ ] Correlate switch FDB MAC tables + router ARP/DHCP tables (+ optional OUI vendor & PTR lookups) to discover end-user/IoT clients on access ports
+  - [ ] Render under a separate **Clients** toggle using the same spined child-packing layout under their attached switch/AP port
 
 ---
 
@@ -94,9 +97,12 @@ Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus 
 
 ## Stretch Goals — NetBox Integration
 
+- [x] **NetBox Read-Only Audit & Reconciliation Diff (Stage 1 — `GET` Only):**
+  - [x] Per-site `netbox:` config (`url`, `token` supporting v1 `Token` & v2 `Bearer` tokens, optional `site_slug`)
+  - [x] Multi-key live-vs-NetBox reconciliation engine (`dcim.devices`, `dcim.interfaces`, `dcim.cables`, `ipam.vlans`, `ipam.prefixes`, `virtualization.virtual-machines`)
+  - [x] REST endpoint (`GET /api/sites/{site_id}/netbox/audit`), CLI command (`networkgrapher netbox-audit <site>`), and interactive **NetBox Audit** UI panel with direct NetBox links & canvas tracing
 - [ ] **NetBox Read-Only Inventory Source (Pull):**
   - [ ] Optional `inventory_source: netbox` per site to pull devices, primary management IPs, roles, vendors/models, site/rack/location metadata, and custom fields from NetBox (avoiding duplicate manual YAML maintenance)
   - [ ] Keep secrets/credentials resolved locally via `.env` or secret references rather than storing passwords in NetBox
 - [ ] **NetBox Sync & Reconciliation (Push — Gated):**
-  - [ ] Dry-run diff comparing discovered live state vs. NetBox (interfaces, MACs, LLDP cables, LAGs, VLANs, IP addresses/prefixes, serial numbers, OS versions)
-  - [ ] Selective, user-approved updates back into NetBox so NetBox stays an accurate source of truth
+  - [ ] Per-diff **Push to NetBox** action buttons right inside the NetBox Audit panel (explicitly opt-in, while keeping network switches strictly read-only) for manual infrastructure drift (serials, primary IPs, missing ports, LLDP cables, VLANs/prefixes) without touching external VM sync tools

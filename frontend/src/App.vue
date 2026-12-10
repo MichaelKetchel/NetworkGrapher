@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Eye, EyeOff, LayoutGrid, Lock, Network, RefreshCw, X } from 'lucide-vue-next'
+import { Database, Eye, EyeOff, LayoutGrid, Lock, Network, RefreshCw, X } from 'lucide-vue-next'
 import InspectorPanel from './components/InspectorPanel.vue'
 import TopologyCanvas from './components/TopologyCanvas.vue'
 import { useTopologyStore } from './stores/topology'
@@ -139,6 +139,17 @@ function toggleLayoutDirection() {
         <button class="btn btn-secondary" :disabled="!store.snapshot?.devices.length" @click="handleAutoLayout">
           <LayoutGrid :size="14" /> Auto-Layout
         </button>
+        <button
+          v-if="store.activeSite?.has_netbox"
+          class="btn"
+          :class="store.showNetboxAudit ? 'btn-active' : 'btn-secondary'"
+          :disabled="store.netboxLoading || !store.snapshot?.devices.length"
+          title="Compare live discovered topology against NetBox (read-only)"
+          @click="store.showNetboxAudit && !store.selectedDevice && !store.selectedLink ? store.closeNetboxAudit() : store.runNetboxAudit(false)"
+        >
+          <Database :size="14" />
+          {{ store.netboxLoading ? 'Auditing…' : 'NetBox Audit' }}
+        </button>
         <button class="btn btn-primary" :disabled="store.discovering || !store.activeSiteId" @click="store.runDiscovery()">
           <RefreshCw :size="14" :class="{ spin: store.discovering }" />
           {{ store.discovering ? 'Discovering…' : 'Discover (Read-Only)' }}
@@ -258,21 +269,23 @@ function toggleLayoutDirection() {
 .toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .toggle-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 11px;
   color: #cbd5e1;
   background: #111827;
   border: 1px solid #334155;
   border-radius: 7px;
-  padding: 6px 9px;
+  padding: 5px 8px;
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
 }
 
 .toggle-pill input {
@@ -283,14 +296,15 @@ function toggleLayoutDirection() {
 .btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   border-radius: 7px;
   font-size: 12px;
   font-weight: 600;
-  padding: 7px 12px;
+  padding: 6px 10px;
   cursor: pointer;
   border: 1px solid transparent;
   transition: background 0.15s ease, opacity 0.15s ease;
+  white-space: nowrap;
 }
 
 .btn:disabled {
@@ -313,6 +327,12 @@ function toggleLayoutDirection() {
 }
 .btn-secondary:hover:not(:disabled) {
   background: #273549;
+}
+
+.btn-active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
 }
 
 .btn-warn {

@@ -1,8 +1,9 @@
 import { computed, ref } from 'vue'
-import { acceptHMRUpdate, defineStore } from 'pinia'
+import { defineStore } from 'pinia'
 import { api } from '../api/client'
 import type {
   DeviceFactSheet,
+  NetBoxAuditReport,
   NodePosition,
   SiteSummary,
   TopologyLink,
@@ -75,9 +76,12 @@ export const useTopologyStore = defineStore('topology', () => {
     writeSavedLayoutDirection(dir)
   }
 
-  // Inspector selection
+  // Inspector selection & NetBox audit state
   const selectedDeviceId = ref<string | null>(null)
   const selectedLinkId = ref<string | null>(null)
+  const netboxAudit = ref<NetBoxAuditReport | null>(null)
+  const netboxLoading = ref(false)
+  const showNetboxAudit = ref(false)
 
   const MAC_ONLY_RE = /^([0-9a-f]{2}[:.-]){5}[0-9a-f]{2}$|^([0-9a-f]{4}\.){2}[0-9a-f]{4}$/i
 
@@ -213,6 +217,8 @@ export const useTopologyStore = defineStore('topology', () => {
     selectedLinkId.value = null
     selectedVlanId.value = null
     selectedSubnetCidr.value = null
+    netboxAudit.value = null
+    showNetboxAudit.value = false
     loading.value = true
     error.value = null
     try {
@@ -297,6 +303,29 @@ export const useTopologyStore = defineStore('topology', () => {
     selectedSubnetCidr.value = null
   }
 
+  async function runNetboxAudit(forceRefresh = true) {
+    if (!activeSiteId.value) return
+    showNetboxAudit.value = true
+    selectedDeviceId.value = null
+    selectedLinkId.value = null
+    if (!forceRefresh && netboxAudit.value?.site_id === activeSiteId.value) {
+      return
+    }
+    netboxLoading.value = true
+    error.value = null
+    try {
+      netboxAudit.value = await api.auditNetbox(activeSiteId.value)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      netboxLoading.value = false
+    }
+  }
+
+  function closeNetboxAudit() {
+    showNetboxAudit.value = false
+  }
+
   function selectDevice(id: string | null) {
     selectedLinkId.value = null
     selectedDeviceId.value = id
@@ -337,6 +366,11 @@ export const useTopologyStore = defineStore('topology', () => {
     selectedLinkId,
     selectedDevice,
     selectedLink,
+    netboxAudit,
+    netboxLoading,
+    showNetboxAudit,
+    runNetboxAudit,
+    closeNetboxAudit,
     highlightedDeviceIds,
     highlightedLinkIds,
     loadSites,
@@ -355,5 +389,7 @@ export const useTopologyStore = defineStore('topology', () => {
 })
 
 if (import.meta.hot) {
-  import.meta.hot.accept(acceptHMRUpdate(useTopologyStore, import.meta.hot))
+  import.meta.hot.accept(() => {
+    import.meta.hot?.invalidate()
+  })
 }

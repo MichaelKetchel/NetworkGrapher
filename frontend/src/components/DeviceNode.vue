@@ -234,10 +234,6 @@ const haBadge = computed(() => {
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.4), 0 0 22px rgba(56, 189, 248, 0.2);
 }
 
-.device-node.is-dimmed {
-  opacity: 0.25;
-}
-
 .device-node.is-stub {
   border-style: dashed;
   background: #0f172a;
@@ -246,6 +242,14 @@ const haBadge = computed(() => {
 .device-node.is-stopped {
   opacity: 0.72;
   border-style: dashed;
+}
+
+.device-node.is-dimmed {
+  opacity: 0.25;
+}
+
+.device-node.is-stopped.is-dimmed {
+  opacity: 0.18;
 }
 
 .device-node.is-error {

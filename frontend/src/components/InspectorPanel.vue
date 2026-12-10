@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-vue-next'
 import { useTopologyStore } from '../stores/topology'
+import NetBoxAuditPanel from './NetBoxAuditPanel.vue'
 
 const store = useTopologyStore()
 const hideVirtualInterfaces = ref(false)
@@ -361,6 +362,11 @@ function formatSpeed(mbps: number | null): string {
           </button>
         </div>
       </div>
+    </template>
+
+    <!-- NETBOX AUDIT -->
+    <template v-else-if="store.showNetboxAudit">
+      <NetBoxAuditPanel />
     </template>
 
     <!-- SITE OVERVIEW (HA Groups, VLANs, Subnets, Warnings) -->

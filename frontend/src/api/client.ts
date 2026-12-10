@@ -1,4 +1,9 @@
-import type { NodePosition, SiteSummary, TopologySnapshot } from '../types/topology'
+import type {
+  NetBoxAuditReport,
+  NodePosition,
+  SiteSummary,
+  TopologySnapshot,
+} from '../types/topology'
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
@@ -35,5 +40,8 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(hiddenNodeIds),
     })
+  },
+  auditNetbox(siteId: string): Promise<NetBoxAuditReport> {
+    return request<NetBoxAuditReport>(`/api/sites/${encodeURIComponent(siteId)}/netbox/audit`)
   },
 }

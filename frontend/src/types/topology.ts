@@ -25,6 +25,7 @@ export interface SiteSummary {
   read_only: boolean
   device_count: number
   last_discovered_at: string | null
+  has_netbox?: boolean
 }
 
 export interface InterfaceInfo {
@@ -174,5 +175,98 @@ export interface TopologySnapshot {
   subnets: SubnetInfo[]
   positions: Record<string, NodePosition>
   hidden_node_ids: string[]
+  warnings: string[]
+}
+
+export type NetBoxAuditStatus = 'matched' | 'drifted' | 'live_only' | 'netbox_only'
+
+export interface NetBoxFieldDiff {
+  field: string
+  live_value: string
+  netbox_value: string
+}
+
+export interface NetBoxDeviceAudit {
+  status: NetBoxAuditStatus
+  match_method: string | null
+  is_vm: boolean
+  live_id: string | null
+  live_hostname: string | null
+  live_role: string | null
+  live_ip: string | null
+  netbox_id: number | null
+  netbox_name: string | null
+  netbox_url: string | null
+  netbox_site: string | null
+  netbox_rack: string | null
+  netbox_role: string | null
+  diffs: NetBoxFieldDiff[]
+  missing_interfaces_in_netbox: string[]
+  extra_interfaces_in_netbox: string[]
+}
+
+export interface NetBoxCableAudit {
+  status: NetBoxAuditStatus
+  source_device: string
+  source_interface: string
+  target_device: string
+  target_interface: string
+  live_link_id: string | null
+  discovery_source: string | null
+  speed_mbps: number | null
+  netbox_cable_id: number | null
+  netbox_url: string | null
+}
+
+export interface NetBoxVlanAudit {
+  status: NetBoxAuditStatus
+  vlan_id: number
+  live_name: string
+  netbox_name: string
+  netbox_id: number | null
+  netbox_url: string | null
+  live_device_count: number
+  diffs: NetBoxFieldDiff[]
+}
+
+export interface NetBoxPrefixAudit {
+  status: NetBoxAuditStatus
+  cidr: string
+  live_vlan_id: number | null
+  netbox_vlan_id: number | null
+  netbox_id: number | null
+  netbox_url: string | null
+  description: string
+  diffs: NetBoxFieldDiff[]
+}
+
+export interface NetBoxCategoryCounts {
+  matched: number
+  drifted: number
+  live_only: number
+  netbox_only: number
+}
+
+export interface NetBoxAuditSummary {
+  devices: NetBoxCategoryCounts
+  vms: NetBoxCategoryCounts
+  cables: NetBoxCategoryCounts
+  vlans: NetBoxCategoryCounts
+  prefixes: NetBoxCategoryCounts
+}
+
+export interface NetBoxAuditReport {
+  site_id: string
+  site_name: string
+  netbox_version: string
+  site_filter: string | null
+  read_only: boolean
+  audited_at: string
+  summary: NetBoxAuditSummary
+  devices: NetBoxDeviceAudit[]
+  vms: NetBoxDeviceAudit[]
+  cables: NetBoxCableAudit[]
+  vlans: NetBoxVlanAudit[]
+  prefixes: NetBoxPrefixAudit[]
   warnings: string[]
 }

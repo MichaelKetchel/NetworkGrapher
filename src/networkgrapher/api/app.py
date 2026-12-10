@@ -9,6 +9,9 @@ from fastapi.staticfiles import StaticFiles
 from networkgrapher.config import settings
 from networkgrapher.discovery.collector import collect_site
 from networkgrapher.discovery.stitcher import build_topology_snapshot
+from networkgrapher.integrations.netbox_client import fetch_netbox_dataset
+from networkgrapher.integrations.netbox_diff import reconcile_snapshot_with_netbox
+from networkgrapher.models.netbox import NetBoxAuditReport
 from networkgrapher.models.site import SiteSummary, load_all_sites
 from networkgrapher.models.topology import NodePosition, TopologySnapshot
 from networkgrapher.storage.store import TopologyStore
@@ -57,6 +60,7 @@ def list_sites() -> list[SiteSummary]:
             read_only=settings.read_only or site.read_only,
             device_count=len(site.devices),
             last_discovered_at=store.get_last_discovered_at(site.id),
+            has_netbox=bool(site.netbox and site.netbox.url and site.netbox.token),
         )
         for site in sites.values()
     ]
@@ -112,6 +116,32 @@ def save_site_hidden_nodes(site_id: str, hidden_node_ids: list[str]) -> dict[str
     _get_site_or_404(site_id)
     store.save_hidden_nodes(site_id, hidden_node_ids)
     return {"hidden_count": len(set(hidden_node_ids)), "site_id": site_id}
+
+
+@app.get("/api/sites/{site_id}/netbox/audit", response_model=NetBoxAuditReport)
+async def audit_site_netbox(site_id: str) -> NetBoxAuditReport:
+    """Run a strictly read-only reconciliation diff comparing live topology vs. NetBox."""
+    site = _get_site_or_404(site_id)
+    if not site.netbox or not site.netbox.url or not site.netbox.token:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Site '{site_id}' does not have a NetBox URL and token configured.",
+        )
+    snapshot = store.get_latest_snapshot(site_id)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No topology snapshot found for site '{site_id}'. Run discovery first.",
+        )
+    try:
+        nb_dataset = await fetch_netbox_dataset(site.netbox)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"NetBox API error: {exc}") from exc
+    return reconcile_snapshot_with_netbox(
+        snapshot,
+        nb_dataset,
+        site_filter=site.netbox.site_slug,
+    )
 
 
 # In production (after `npm run build`), serve the compiled Vue app directly
