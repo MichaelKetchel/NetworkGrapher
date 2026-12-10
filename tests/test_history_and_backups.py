@@ -1,0 +1,325 @@
+"""Unit tests for Phase 2A topology drift detection and Phase 2B config backups & diffing."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from networkgrapher.backup.collector import (
+    _clean_cli_config,
+    _strip_volatile_json,
+    normalize_for_unsaved_compare,
+    run_site_config_backups,
+)
+from networkgrapher.backup.differ import compute_config_diff
+from networkgrapher.discovery.drift import diff_snapshots
+from networkgrapher.models.site import load_site
+from networkgrapher.models.topology import (
+    DeviceFactSheet,
+    DeviceRole,
+    DeviceStatus,
+    LinkType,
+    SubnetInfo,
+    TopologyLink,
+    TopologySnapshot,
+    VlanSummary,
+)
+from networkgrapher.storage.store import TopologyStore
+
+
+def test_topology_drift_detects_speed_downgrade_vm_migration_and_vlan_changes():
+    prev = TopologySnapshot(
+        site_id="lab",
+        site_name="Lab",
+        devices=[
+            DeviceFactSheet(
+                id="sw-1",
+                hostname="sw-1",
+                management_ip="10.0.10.2",
+                driver_used="arista_ssh:json",
+                role=DeviceRole.CORE_SWITCH,
+                status=DeviceStatus.ONLINE,
+                os_version="4.22.1F",
+                ha_group_id="mlag:core",
+                ha_state="active",
+            ),
+            DeviceFactSheet(
+                id="sw-2",
+                hostname="sw-2",
+                management_ip="10.0.10.3",
+                driver_used="arista_ssh:json",
+                role=DeviceRole.ACCESS_SWITCH,
+                status=DeviceStatus.ONLINE,
+            ),
+            DeviceFactSheet(
+                id="pve-1",
+                hostname="pve-1",
+                management_ip="10.0.10.21",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.HYPERVISOR,
+            ),
+            DeviceFactSheet(
+                id="pve-2",
+                hostname="pve-2",
+                management_ip="10.0.10.22",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.HYPERVISOR,
+            ),
+            DeviceFactSheet(
+                id="pve-1-qemu-101",
+                hostname="app-vm",
+                management_ip="10.0.20.5",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.VM,
+                status=DeviceStatus.ONLINE,
+                parent_device_id="pve-1",
+            ),
+        ],
+        links=[
+            TopologyLink(
+                id="sw-1:Et1--sw-2:Et1",
+                source_id="sw-1",
+                source_interface="Ethernet1",
+                target_id="sw-2",
+                target_interface="Ethernet1",
+                link_type=LinkType.LAG,
+                speed_mbps=20_000,
+                member_links=2,
+                vlan_mismatch=[99],
+            )
+        ],
+        vlans=[VlanSummary(vlan_id=10, name="Mgmt", device_ids=["sw-1", "sw-2"])],
+        subnets=[SubnetInfo(cidr="10.0.10.0/24", vlan_id=10, device_ids=["sw-1"])],
+    )
+
+    curr = TopologySnapshot(
+        site_id="lab",
+        site_name="Lab",
+        devices=[
+            DeviceFactSheet(
+                id="sw-1",
+                hostname="sw-1",
+                management_ip="10.0.10.2",
+                driver_used="arista_ssh:json",
+                role=DeviceRole.CORE_SWITCH,
+                status=DeviceStatus.ONLINE,
+                os_version="4.29.0F",  # upgraded
+                ha_group_id="mlag:core",
+                ha_state="degraded",  # critical!
+            ),
+            DeviceFactSheet(
+                id="sw-2",
+                hostname="sw-2",
+                management_ip="10.0.10.3",
+                driver_used="arista_ssh:json",
+                role=DeviceRole.ACCESS_SWITCH,
+                status=DeviceStatus.UNREACHABLE,  # critical!
+            ),
+            DeviceFactSheet(
+                id="pve-1",
+                hostname="pve-1",
+                management_ip="10.0.10.21",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.HYPERVISOR,
+            ),
+            DeviceFactSheet(
+                id="pve-2",
+                hostname="pve-2",
+                management_ip="10.0.10.22",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.HYPERVISOR,
+            ),
+            DeviceFactSheet(
+                id="pve-1-qemu-101",
+                hostname="app-vm",
+                management_ip="10.0.20.5",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.VM,
+                status=DeviceStatus.ONLINE,
+                parent_device_id="pve-2",  # migrated!
+            ),
+        ],
+        links=[
+            TopologyLink(
+                id="sw-1:Et1--sw-2:Et1",
+                source_id="sw-1",
+                source_interface="Ethernet1",
+                target_id="sw-2",
+                target_interface="Ethernet1",
+                link_type=LinkType.LAG,
+                speed_mbps=10_000,  # downgraded!
+                member_links=1,  # dropped member!
+                vlan_mismatch=[40],  # 99 resolved, 40 added!
+            )
+        ],
+        vlans=[
+            VlanSummary(vlan_id=10, name="Mgmt", device_ids=["sw-1", "sw-2"]),
+            VlanSummary(vlan_id=40, name="IoT", device_ids=["sw-1"]),
+        ],
+        subnets=[SubnetInfo(cidr="10.0.10.0/24", vlan_id=10, device_ids=["sw-1"])],
+    )
+
+    report = diff_snapshots(prev, curr, from_snapshot_id=1, to_snapshot_id=2)
+    kinds = {e.kind for e in report.events}
+    assert "speed_downgrade" in kinds
+    assert "lag_members_changed" in kinds
+    assert "device_unreachable" in kinds
+    assert "ha_state_changed" in kinds
+    assert "vm_migrated" in kinds
+    assert "os_version_changed" in kinds
+    assert "vlan_mismatch_added" in kinds
+    assert "vlan_mismatch_resolved" in kinds
+    assert "vlan_added" in kinds
+    assert report.counts.critical >= 4
+
+
+def test_config_backup_deduplication_and_side_by_side_diff(tmp_path: Path):
+    store = TopologyStore(tmp_path / "backups.db")
+
+    b1 = store.save_config_backup(
+        site_id="lab",
+        device_id="sw-1",
+        hostname="sw-1",
+        driver_used="arista_ssh:backup_ro",
+        config_text="hostname sw-1\nvlan 10\n   name Mgmt\n!\n",
+    )
+    assert b1.changed is True
+
+    # Identical backup marks changed=False
+    b2 = store.save_config_backup(
+        site_id="lab",
+        device_id="sw-1",
+        hostname="sw-1",
+        driver_used="arista_ssh:backup_ro",
+        config_text="hostname sw-1\nvlan 10\n   name Mgmt\n!\n",
+    )
+    assert b2.changed is False
+    assert b2.sha256 == b1.sha256
+
+    # Modified config marks changed=True and produces aligned side-by-side diff
+    b3 = store.save_config_backup(
+        site_id="lab",
+        device_id="sw-1",
+        hostname="sw-1",
+        driver_used="arista_ssh:backup_ro",
+        config_text="hostname sw-1\nvlan 10\n   name Management\nvlan 20\n   name Servers\n!\n",
+    )
+    assert b3.changed is True
+
+    d1 = store.get_config_backup("lab", b1.id)
+    d3 = store.get_config_backup("lab", b3.id)
+    assert d1 is not None and d3 is not None
+
+    diff = compute_config_diff(d1, d3)
+    assert diff.identical is False
+    assert diff.added_lines == 3
+    assert diff.removed_lines == 1
+    assert any(r.tag == "replace" for r in diff.rows)
+    assert any(r.tag == "insert" for r in diff.rows)
+    assert "+vlan 20" in diff.unified_diff
+
+    # Per-site isolation check
+    assert store.list_config_backups("other") == []
+
+
+@pytest.mark.asyncio
+async def test_demo_site_config_backup_run_end_to_end(tmp_path: Path):
+    demo_path = Path(__file__).resolve().parents[1] / "sites" / "demo.yaml"
+    site = load_site(demo_path)
+    store = TopologyStore(tmp_path / "demo.db")
+
+    first = await run_site_config_backups(site, store)
+    assert first.succeeded == len(site.devices)
+    assert first.changed == len(site.devices)
+    assert first.failed == 0
+
+    second = await run_site_config_backups(site, store)
+    assert second.unchanged == len(site.devices)
+    assert second.changed == 0
+
+
+def test_unsaved_config_normalization_and_snapshot_warning_overlay(tmp_path: Path):
+    running = (
+        "Current configuration:\n"
+        "!\n"
+        "ver 08.0.95\n"
+        "vlan 10\n"
+        "!\n"
+        "end\n"
+    )
+    startup_same = (
+        "!\n"
+        "Startup-config data location is flash memory\n"
+        "Startup configuration:\n"
+        "!\n"
+        "ver 08.0.95\n"
+        "vlan 10\n"
+        "end\n"
+    )
+    startup_older = "ver 08.0.95\n"
+
+    assert normalize_for_unsaved_compare(running) == normalize_for_unsaved_compare(startup_same)
+    assert normalize_for_unsaved_compare(running) != normalize_for_unsaved_compare(startup_older)
+
+    store = TopologyStore(tmp_path / "unsaved.db")
+    snap = TopologySnapshot(
+        site_id="lab",
+        site_name="Lab",
+        devices=[
+            DeviceFactSheet(
+                id="sw-1",
+                hostname="sw-1",
+                management_ip="10.0.10.2",
+                driver_used="ruckus_icx:ssh",
+                role=DeviceRole.CORE_SWITCH,
+            )
+        ],
+    )
+    store.save_snapshot(snap)
+
+    # Save backup with unsaved changes -> warning appears on device and snapshot
+    b1 = store.save_config_backup(
+        site_id="lab",
+        device_id="sw-1",
+        hostname="sw-1",
+        driver_used="ruckus_icx:backup_ro",
+        config_text=running,
+        startup_config_text=startup_older,
+        has_unsaved_changes=True,
+    )
+    loaded = store.get_latest_snapshot("lab")
+    assert loaded is not None
+    assert any("Unsaved running configuration" in w for w in loaded.devices[0].warnings)
+    assert any(f"backup #{b1.id}" in w for w in loaded.warnings)
+
+    # Once saved to flash and backed up again -> warning clears automatically
+    store.save_config_backup(
+        site_id="lab",
+        device_id="sw-1",
+        hostname="sw-1",
+        driver_used="ruckus_icx:backup_ro",
+        config_text=running,
+        startup_config_text=startup_same,
+        has_unsaved_changes=False,
+    )
+    loaded_clean = store.get_latest_snapshot("lab")
+    assert loaded_clean is not None
+    assert loaded_clean.devices[0].warnings == []
+    assert loaded_clean.warnings == []
+
+
+def test_volatile_clock_and_opnsense_statistics_stripped_from_backups():
+    cfg_a = _clean_cli_config("hostname sw-01\nclock set 02:09:31 10 december 2026\nvlan 10\n")
+    cfg_b = _clean_cli_config("hostname sw-01\nclock set 02:15:44 10 december 2026\nvlan 10\n")
+    assert cfg_a == cfg_b
+    assert "clock set" not in cfg_a
+
+    ov_a = _strip_volatile_json(
+        [{"device": "igb0", "ipv4": [{"ipaddr": "10.0.10.1/24"}], "statistics": {"bytes received": "100"}}]
+    )
+    ov_b = _strip_volatile_json(
+        [{"device": "igb0", "ipv4": [{"ipaddr": "10.0.10.1/24"}], "statistics": {"bytes received": "999999"}}]
+    )
+    assert ov_a == ov_b
+    assert "statistics" not in ov_a[0]

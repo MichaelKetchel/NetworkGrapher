@@ -270,3 +270,102 @@ export interface NetBoxAuditReport {
   prefixes: NetBoxPrefixAudit[]
   warnings: string[]
 }
+
+export type DriftSeverity = 'critical' | 'warning' | 'info'
+export type DriftCategory = 'device' | 'link' | 'vlan' | 'subnet'
+
+export interface SnapshotSummary {
+  id: number
+  site_id: string
+  collected_at: string
+  device_count: number
+  link_count: number
+  vlan_count: number
+  warning_count: number
+}
+
+export interface DriftEvent {
+  severity: DriftSeverity
+  category: DriftCategory
+  kind: string
+  entity_id: string | null
+  title: string
+  detail: string
+  before: string | null
+  after: string | null
+}
+
+export interface DriftCounts {
+  critical: number
+  warning: number
+  info: number
+  total: number
+}
+
+export interface TopologyDriftReport {
+  site_id: string
+  site_name: string
+  from_snapshot_id: number | null
+  from_collected_at: string | null
+  to_snapshot_id: number | null
+  to_collected_at: string | null
+  has_baseline: boolean
+  counts: DriftCounts
+  events: DriftEvent[]
+}
+
+export interface ConfigBackupSummary {
+  id: number
+  site_id: string
+  device_id: string
+  hostname: string
+  driver_used: string
+  collected_at: string
+  sha256: string
+  line_count: number
+  byte_size: number
+  changed: boolean
+  has_unsaved_changes?: boolean | null
+  format: string
+  error: string | null
+}
+
+export interface ConfigBackupDetail extends ConfigBackupSummary {
+  config_text: string
+  startup_config_text?: string
+}
+
+export interface ConfigBackupRunResult {
+  site_id: string
+  site_name: string
+  read_only: boolean
+  collected_at: string
+  total_devices: number
+  succeeded: number
+  changed: number
+  unchanged: number
+  unsaved?: number
+  failed: number
+  backups: ConfigBackupSummary[]
+}
+
+export interface DiffRow {
+  tag: 'equal' | 'insert' | 'delete' | 'replace'
+  left_line: number | null
+  left_text: string
+  right_line: number | null
+  right_text: string
+}
+
+export interface ConfigDiffReport {
+  site_id: string
+  device_id: string
+  hostname: string
+  from_backup: ConfigBackupSummary
+  to_backup: ConfigBackupSummary
+  identical: boolean
+  added_lines: number
+  removed_lines: number
+  unified_diff: string
+  rows: DiffRow[]
+}

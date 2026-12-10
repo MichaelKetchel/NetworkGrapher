@@ -9,8 +9,10 @@ import uvicorn
 from rich.console import Console
 from rich.table import Table
 
+from networkgrapher.backup.collector import run_site_config_backups
 from networkgrapher.config import settings
 from networkgrapher.discovery.collector import collect_site
+from networkgrapher.discovery.drift import diff_snapshots
 from networkgrapher.discovery.stitcher import build_topology_snapshot
 from networkgrapher.integrations.netbox_client import fetch_netbox_dataset
 from networkgrapher.integrations.netbox_diff import reconcile_snapshot_with_netbox
@@ -142,6 +144,92 @@ def netbox_audit(site_id: str = typer.Argument(..., help="Site ID from sites/<id
 
     for warn in report.warnings:
         console.print(f"[yellow]Warning:[/yellow] {warn}")
+
+
+@app.command()
+def drift(site_id: str = typer.Argument(..., help="Site ID from sites/<id>.yaml")) -> None:
+    """Compare the latest topology snapshot against the previous snapshot for a site."""
+    loaded = load_all_sites(settings.sites_dir)
+    if site_id not in loaded:
+        console.print(f"[red]Unknown site '{site_id}'. Available: {', '.join(loaded.keys())}[/red]")
+        raise typer.Exit(1)
+
+    store = TopologyStore(settings.db_path)
+    latest = store.get_latest_snapshot_with_id(site_id)
+    if latest is None:
+        console.print(f"[yellow]No snapshots found for '{site_id}'.[/yellow]")
+        raise typer.Exit(1)
+    curr_id, curr_snap = latest
+    prev = store.get_previous_snapshot_with_id(site_id, curr_id)
+    if prev is None:
+        console.print(f"[yellow]Only 1 snapshot (#{curr_id}) exists for '{site_id}' — run discover again to detect drift.[/yellow]")
+        return
+    prev_id, prev_snap = prev
+    report = diff_snapshots(prev_snap, curr_snap, from_snapshot_id=prev_id, to_snapshot_id=curr_id)
+
+    console.print(
+        f"[bold cyan]Topology Drift — {report.site_name} (#{prev_id} → #{curr_id}): "
+        f"{report.counts.total} change(s) "
+        f"({report.counts.critical} critical, {report.counts.warning} warning, {report.counts.info} info)[/bold cyan]"
+    )
+    if not report.events:
+        console.print("[green]No topology drift detected between snapshots.[/green]")
+        return
+
+    tbl = Table()
+    tbl.add_column("Severity")
+    tbl.add_column("Category", style="cyan")
+    tbl.add_column("Change")
+    tbl.add_column("Details")
+    for ev in report.events:
+        color = "red" if ev.severity == "critical" else ("yellow" if ev.severity == "warning" else "blue")
+        tbl.add_row(f"[{color}]{ev.severity.upper()}[/{color}]", ev.category, ev.title, ev.detail)
+    console.print(tbl)
+
+
+@app.command()
+def backup(site_id: str = typer.Argument(..., help="Site ID from sites/<id>.yaml")) -> None:
+    """Capture strictly read-only running-config backups for all devices in a site."""
+    loaded = load_all_sites(settings.sites_dir)
+    if site_id not in loaded:
+        console.print(f"[red]Unknown site '{site_id}'. Available: {', '.join(loaded.keys())}[/red]")
+        raise typer.Exit(1)
+
+    site = loaded[site_id]
+    store = TopologyStore(settings.db_path)
+    console.print(f"[bold cyan]Backing up running configs for '{site.name}' (READ-ONLY)...[/bold cyan]")
+    result = asyncio.run(run_site_config_backups(site, store))
+
+    tbl = Table(title=f"Config Backups — {site.name}")
+    tbl.add_column("Device", style="cyan")
+    tbl.add_column("Driver")
+    tbl.add_column("Format")
+    tbl.add_column("Lines", justify="right")
+    tbl.add_column("SHA-256")
+    tbl.add_column("Status")
+    for b in result.backups:
+        if b.error:
+            st = f"[red]ERROR: {b.error}[/red]"
+        else:
+            st = "[yellow]CHANGED[/yellow]" if b.changed else "[green]UNCHANGED[/green]"
+            if b.has_unsaved_changes is True:
+                st += " [bold red](UNSAVED IN FLASH!)[/bold red]"
+            elif b.has_unsaved_changes is False:
+                st += " [dim](saved)[/dim]"
+        tbl.add_row(
+            b.hostname,
+            b.driver_used,
+            b.format,
+            str(b.line_count),
+            b.sha256[:10] if b.sha256 else "—",
+            st,
+        )
+    console.print(tbl)
+    console.print(
+        f"[green]Completed: {result.succeeded}/{result.total_devices} succeeded "
+        f"({result.changed} changed, {result.unchanged} unchanged, "
+        f"{result.unsaved} unsaved in flash, {result.failed} failed).[/green]"
+    )
 
 
 @app.command()

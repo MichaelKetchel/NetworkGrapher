@@ -106,7 +106,7 @@ def _collect_tplink_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         # Re-sync prompt after Netmiko's session_preparation to avoid stale buffer desync
         conn.clear_buffer()
         conn.find_prompt()
-        prompt_re = rf"{re.escape(conn.base_prompt)}\s*#" if conn.base_prompt else r"#"
+        prompt_re = rf"(?m)^{re.escape(conn.base_prompt)}[ \t]*#" if conn.base_prompt else r"(?m)^[^\r\n!]+#"
 
         def _show(cmd: str, expect_nonempty: bool = False) -> str:
             for attempt in range(2):

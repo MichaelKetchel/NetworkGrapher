@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Database, Eye, EyeOff, LayoutGrid, Lock, Network, RefreshCw, X } from 'lucide-vue-next'
+import { Clock, Database, Eye, EyeOff, LayoutGrid, Lock, Network, RefreshCw, X } from 'lucide-vue-next'
+import ConfigModal from './components/ConfigModal.vue'
 import InspectorPanel from './components/InspectorPanel.vue'
 import TopologyCanvas from './components/TopologyCanvas.vue'
 import { useTopologyStore } from './stores/topology'
@@ -140,6 +141,15 @@ function toggleLayoutDirection() {
           <LayoutGrid :size="14" /> Auto-Layout
         </button>
         <button
+          class="btn"
+          :class="store.showHistoryPanel ? 'btn-active' : 'btn-secondary'"
+          :disabled="!store.activeSiteId"
+          title="View topology drift history and read-only config backups"
+          @click="store.showHistoryPanel && !store.selectedDevice && !store.selectedLink ? store.closeHistoryPanel() : store.openHistoryPanel(false)"
+        >
+          <Clock :size="14" /> History
+        </button>
+        <button
           v-if="store.activeSite?.has_netbox"
           class="btn"
           :class="store.showNetboxAudit ? 'btn-active' : 'btn-secondary'"
@@ -165,6 +175,8 @@ function toggleLayoutDirection() {
       <TopologyCanvas ref="canvasRef" />
       <InspectorPanel />
     </main>
+
+    <ConfigModal />
   </div>
 </template>
 

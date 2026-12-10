@@ -6,11 +6,22 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from networkgrapher.backup.collector import run_site_config_backups
+from networkgrapher.backup.differ import compute_config_diff
 from networkgrapher.config import settings
 from networkgrapher.discovery.collector import collect_site
+from networkgrapher.discovery.drift import diff_snapshots
 from networkgrapher.discovery.stitcher import build_topology_snapshot
 from networkgrapher.integrations.netbox_client import fetch_netbox_dataset
 from networkgrapher.integrations.netbox_diff import reconcile_snapshot_with_netbox
+from networkgrapher.models.history import (
+    ConfigBackupDetail,
+    ConfigBackupRunResult,
+    ConfigBackupSummary,
+    ConfigDiffReport,
+    SnapshotSummary,
+    TopologyDriftReport,
+)
 from networkgrapher.models.netbox import NetBoxAuditReport
 from networkgrapher.models.site import SiteSummary, load_all_sites
 from networkgrapher.models.topology import NodePosition, TopologySnapshot
@@ -142,6 +153,122 @@ async def audit_site_netbox(site_id: str) -> NetBoxAuditReport:
         nb_dataset,
         site_filter=site.netbox.site_slug,
     )
+
+
+# ----------------------------------------------------------------------
+# Phase 2A: Historical Snapshots & Topology Drift
+# ----------------------------------------------------------------------
+
+
+@app.get("/api/sites/{site_id}/snapshots", response_model=list[SnapshotSummary])
+def list_site_snapshots(site_id: str, limit: int = 30) -> list[SnapshotSummary]:
+    """List persisted discovery snapshots for a site (newest first)."""
+    _get_site_or_404(site_id)
+    return store.list_snapshots(site_id, limit=min(max(limit, 1), 100))
+
+
+@app.get("/api/sites/{site_id}/drift", response_model=TopologyDriftReport)
+def get_site_drift(
+    site_id: str,
+    from_id: int | None = None,
+    to_id: int | None = None,
+) -> TopologyDriftReport:
+    """Compare two persisted snapshots (defaults to latest vs. previous)."""
+    site = _get_site_or_404(site_id)
+    if to_id is not None:
+        curr_snap = store.get_snapshot_by_id(site_id, to_id)
+        if curr_snap is None:
+            raise HTTPException(status_code=404, detail=f"Snapshot #{to_id} not found for '{site_id}'")
+        curr_id = to_id
+    else:
+        latest = store.get_latest_snapshot_with_id(site_id)
+        if latest is None:
+            return TopologyDriftReport(site_id=site.id, site_name=site.name, has_baseline=False)
+        curr_id, curr_snap = latest
+
+    if from_id is not None:
+        prev_snap = store.get_snapshot_by_id(site_id, from_id)
+        if prev_snap is None:
+            raise HTTPException(status_code=404, detail=f"Snapshot #{from_id} not found for '{site_id}'")
+        prev_id = from_id
+    else:
+        prev = store.get_previous_snapshot_with_id(site_id, curr_id)
+        if prev is None:
+            return TopologyDriftReport(
+                site_id=site.id,
+                site_name=site.name,
+                to_snapshot_id=curr_id,
+                to_collected_at=curr_snap.collected_at.isoformat(),
+                has_baseline=False,
+            )
+        prev_id, prev_snap = prev
+
+    return diff_snapshots(prev_snap, curr_snap, from_snapshot_id=prev_id, to_snapshot_id=curr_id)
+
+
+# ----------------------------------------------------------------------
+# Phase 2B: Read-Only Running-Config Backups & Diff Viewer
+# ----------------------------------------------------------------------
+
+
+@app.post("/api/sites/{site_id}/backups/run", response_model=ConfigBackupRunResult)
+async def backup_site_configs(site_id: str) -> ConfigBackupRunResult:
+    """Capture strictly read-only running configs across all devices in a site."""
+    site = _get_site_or_404(site_id)
+    return await run_site_config_backups(site, store)
+
+
+@app.get("/api/sites/{site_id}/backups", response_model=list[ConfigBackupSummary])
+def list_site_backups(
+    site_id: str,
+    device_id: str | None = None,
+    limit: int = 100,
+) -> list[ConfigBackupSummary]:
+    """List stored read-only config backups for a site (optionally filtered by device_id)."""
+    _get_site_or_404(site_id)
+    return store.list_config_backups(site_id, device_id=device_id, limit=min(max(limit, 1), 250))
+
+
+@app.get("/api/sites/{site_id}/backups/diff", response_model=ConfigDiffReport)
+def diff_site_backups(site_id: str, from_id: int, to_id: int) -> ConfigDiffReport:
+    """Compute side-by-side and unified diff between two stored config backups."""
+    _get_site_or_404(site_id)
+    left = store.get_config_backup(site_id, from_id)
+    right = store.get_config_backup(site_id, to_id)
+    if left is None or right is None:
+        raise HTTPException(status_code=404, detail="One or both config backup IDs were not found")
+    return compute_config_diff(left, right)
+
+
+@app.get("/api/sites/{site_id}/backups/{backup_id}/unsaved-diff", response_model=ConfigDiffReport)
+def diff_backup_unsaved(site_id: str, backup_id: int) -> ConfigDiffReport:
+    """Compute side-by-side diff comparing saved startup/flash config against live running config."""
+    _get_site_or_404(site_id)
+    detail = store.get_config_backup(site_id, backup_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Config backup #{backup_id} not found")
+    if not detail.startup_config_text:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Backup #{backup_id} does not include a startup/flash config snapshot.",
+        )
+    startup_view = detail.model_copy(
+        update={
+            "driver_used": f"{detail.driver_used} (startup/flash)",
+            "config_text": detail.startup_config_text,
+        }
+    )
+    return compute_config_diff(startup_view, detail)
+
+
+@app.get("/api/sites/{site_id}/backups/{backup_id}", response_model=ConfigBackupDetail)
+def get_site_backup_detail(site_id: str, backup_id: int) -> ConfigBackupDetail:
+    """Fetch full stored configuration text for a single backup revision."""
+    _get_site_or_404(site_id)
+    detail = store.get_config_backup(site_id, backup_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Config backup #{backup_id} not found")
+    return detail
 
 
 # In production (after `npm run build`), serve the compiled Vue app directly

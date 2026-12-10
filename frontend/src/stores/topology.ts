@@ -2,10 +2,15 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { api } from '../api/client'
 import type {
+  ConfigBackupDetail,
+  ConfigBackupSummary,
+  ConfigDiffReport,
   DeviceFactSheet,
   NetBoxAuditReport,
   NodePosition,
   SiteSummary,
+  SnapshotSummary,
+  TopologyDriftReport,
   TopologyLink,
   TopologySnapshot,
 } from '../types/topology'
@@ -76,12 +81,22 @@ export const useTopologyStore = defineStore('topology', () => {
     writeSavedLayoutDirection(dir)
   }
 
-  // Inspector selection & NetBox audit state
+  // Inspector selection, NetBox audit & Phase 2 history/backups state
   const selectedDeviceId = ref<string | null>(null)
   const selectedLinkId = ref<string | null>(null)
   const netboxAudit = ref<NetBoxAuditReport | null>(null)
   const netboxLoading = ref(false)
   const showNetboxAudit = ref(false)
+
+  const showHistoryPanel = ref(false)
+  const snapshots = ref<SnapshotSummary[]>([])
+  const driftReport = ref<TopologyDriftReport | null>(null)
+  const driftLoading = ref(false)
+  const configBackups = ref<ConfigBackupSummary[]>([])
+  const backupsLoading = ref(false)
+  const backingUp = ref(false)
+  const activeConfigViewer = ref<ConfigBackupDetail | null>(null)
+  const activeConfigDiff = ref<ConfigDiffReport | null>(null)
 
   const MAC_ONLY_RE = /^([0-9a-f]{2}[:.-]){5}[0-9a-f]{2}$|^([0-9a-f]{4}\.){2}[0-9a-f]{4}$/i
 
@@ -219,6 +234,12 @@ export const useTopologyStore = defineStore('topology', () => {
     selectedSubnetCidr.value = null
     netboxAudit.value = null
     showNetboxAudit.value = false
+    showHistoryPanel.value = false
+    snapshots.value = []
+    driftReport.value = null
+    configBackups.value = []
+    activeConfigViewer.value = null
+    activeConfigDiff.value = null
     loading.value = true
     error.value = null
     try {
@@ -305,6 +326,7 @@ export const useTopologyStore = defineStore('topology', () => {
 
   async function runNetboxAudit(forceRefresh = true) {
     if (!activeSiteId.value) return
+    showHistoryPanel.value = false
     showNetboxAudit.value = true
     selectedDeviceId.value = null
     selectedLinkId.value = null
@@ -324,6 +346,106 @@ export const useTopologyStore = defineStore('topology', () => {
 
   function closeNetboxAudit() {
     showNetboxAudit.value = false
+  }
+
+  async function openHistoryPanel(forceRefresh = false) {
+    if (!activeSiteId.value) return
+    showNetboxAudit.value = false
+    showHistoryPanel.value = true
+    selectedDeviceId.value = null
+    selectedLinkId.value = null
+    if (!forceRefresh && snapshots.value.length > 0 && driftReport.value?.site_id === activeSiteId.value) {
+      return
+    }
+    await Promise.all([loadHistoryAndDrift(), loadConfigBackups()])
+  }
+
+  function closeHistoryPanel() {
+    showHistoryPanel.value = false
+  }
+
+  async function loadHistoryAndDrift(fromId?: number, toId?: number) {
+    if (!activeSiteId.value) return
+    driftLoading.value = true
+    error.value = null
+    try {
+      const [snaps, drift] = await Promise.all([
+        api.listSnapshots(activeSiteId.value),
+        api.getDrift(activeSiteId.value, fromId, toId),
+      ])
+      snapshots.value = snaps
+      driftReport.value = drift
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      driftLoading.value = false
+    }
+  }
+
+  async function loadConfigBackups() {
+    if (!activeSiteId.value) return
+    backupsLoading.value = true
+    try {
+      configBackups.value = await api.listConfigBackups(activeSiteId.value)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      backupsLoading.value = false
+    }
+  }
+
+  async function runConfigBackups() {
+    if (!activeSiteId.value) return
+    backingUp.value = true
+    error.value = null
+    try {
+      await api.runConfigBackups(activeSiteId.value)
+      await loadConfigBackups()
+      // Refresh snapshot so active/resolved unsaved-config warnings update on the canvas
+      snapshot.value = await api.getTopology(activeSiteId.value)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      backingUp.value = false
+    }
+  }
+
+  async function openBackupDetail(backupId: number) {
+    if (!activeSiteId.value) return
+    error.value = null
+    try {
+      activeConfigDiff.value = null
+      activeConfigViewer.value = await api.getConfigBackup(activeSiteId.value, backupId)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  async function openBackupDiff(fromId: number, toId: number) {
+    if (!activeSiteId.value) return
+    error.value = null
+    try {
+      activeConfigViewer.value = null
+      activeConfigDiff.value = await api.diffConfigBackups(activeSiteId.value, fromId, toId)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  async function openUnsavedDiff(backupId: number) {
+    if (!activeSiteId.value) return
+    error.value = null
+    try {
+      activeConfigViewer.value = null
+      activeConfigDiff.value = await api.diffBackupUnsaved(activeSiteId.value, backupId)
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  function closeConfigModal() {
+    activeConfigViewer.value = null
+    activeConfigDiff.value = null
   }
 
   function selectDevice(id: string | null) {
@@ -371,6 +493,24 @@ export const useTopologyStore = defineStore('topology', () => {
     showNetboxAudit,
     runNetboxAudit,
     closeNetboxAudit,
+    showHistoryPanel,
+    snapshots,
+    driftReport,
+    driftLoading,
+    configBackups,
+    backupsLoading,
+    backingUp,
+    activeConfigViewer,
+    activeConfigDiff,
+    openHistoryPanel,
+    closeHistoryPanel,
+    loadHistoryAndDrift,
+    loadConfigBackups,
+    runConfigBackups,
+    openBackupDetail,
+    openBackupDiff,
+    openUnsavedDiff,
+    closeConfigModal,
     highlightedDeviceIds,
     highlightedLinkIds,
     loadSites,

@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-vue-next'
 import { useTopologyStore } from '../stores/topology'
+import HistoryPanel from './HistoryPanel.vue'
 import NetBoxAuditPanel from './NetBoxAuditPanel.vue'
 
 const store = useTopologyStore()
@@ -367,6 +368,11 @@ function formatSpeed(mbps: number | null): string {
     <!-- NETBOX AUDIT -->
     <template v-else-if="store.showNetboxAudit">
       <NetBoxAuditPanel />
+    </template>
+
+    <!-- HISTORY, DRIFT & CONFIG BACKUPS -->
+    <template v-else-if="store.showHistoryPanel">
+      <HistoryPanel />
     </template>
 
     <!-- SITE OVERVIEW (HA Groups, VLANs, Subnets, Warnings) -->

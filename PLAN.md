@@ -76,11 +76,12 @@ Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus 
 
 ---
 
-## Phase 2 — Read-Only Operations: Backups, Diffing & Drift Detection
+## Phase 2 — Read-Only Operations: Backups, Diffing & Drift Detection ✅
 
-- [ ] **Running-Config Backups:** Read-only `show running-config` / API config export stored per site with timestamped history (SQLite + optional Git repo export)
-- [ ] **Config Diff Viewer:** Side-by-side diff between historical snapshots in the UI
-- [ ] **Topology Drift Alerts:** Compare consecutive `TopologySnapshot` runs to surface new/missing links, speed downgrades (e.g., 10G → 1G), new VLAN mismatches, or MLAG state degradation
+- [x] **Running-Config Backups:** Read-only `show running-config` / `show current running-config` / OPNsense XML or JSON export / Proxmox node+guest JSON export stored per site in SQLite with SHA-256 change detection
+- [x] **Config Diff Viewer:** Side-by-side and unified diff modal between any two historical backup revisions in the UI, plus config download
+- [x] **Topology Drift Alerts:** Compare any two persisted `TopologySnapshot` runs (defaults to latest vs. previous) to surface new/missing devices & links, speed downgrades (e.g., 10G → 1G), LAG member drops, VM migrations, new/resolved VLAN mismatches, and HA/MLAG state degradation
+- [ ] **Future Read-Only Telemetry Expansion:** Port packet/traffic/error counters, observed downstream MACs/IPs per port, and optional Git repo backup export
 
 ---
 
