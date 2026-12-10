@@ -14,6 +14,7 @@ from networkgrapher.models.topology import (
     ArpEntry,
     DeviceFactSheet,
     DeviceStatus,
+    DhcpLease,
     InterfaceInfo,
     RouteEntry,
     VlanInfo,
@@ -61,6 +62,47 @@ def _normalize_mac(mac: str | None) -> str | None:
     return cleaned
 
 
+def _clean_hostname(raw: Any) -> str | None:
+    if not raw:
+        return None
+    text = str(raw).strip().rstrip(".")
+    if not text or text in ("?", "-", "*", "unknown", "(incomplete)"):
+        return None
+    return text
+
+
+def _parse_opnsense_dhcp_leases(payloads: list[Any]) -> list[DhcpLease]:
+    """Normalize read-only Kea, ISC DHCPv4, or Dnsmasq lease API payloads into DhcpLease entries."""
+    leases: list[DhcpLease] = []
+    seen: set[tuple[str, str]] = set()
+    for payload in payloads:
+        rows = (
+            payload.get("rows", [])
+            if isinstance(payload, dict)
+            else (payload if isinstance(payload, list) else [])
+        )
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            mac = _normalize_mac(row.get("hwaddr") or row.get("mac"))
+            ip = str(row.get("address") or row.get("ip") or "").strip()
+            if not mac or not ip:
+                continue
+            key = (mac, ip)
+            if key in seen:
+                continue
+            seen.add(key)
+            hostname = _clean_hostname(row.get("hostname") or row.get("client_hostname")) or ""
+            iface = str(row.get("if_name") or row.get("if") or row.get("interface") or "").strip()
+            state = str(row.get("state") or row.get("status") or row.get("type") or "").strip()
+            leases.append(
+                DhcpLease(mac=mac, ip=ip, hostname=hostname, interface=iface, state=state)
+            )
+    return leases
+
+
 async def _safe_get_json(client: httpx.AsyncClient, path: str) -> Any | None:
     """Strictly read-only HTTP GET helper; returns None on 403/404/network error."""
     try:
@@ -69,6 +111,15 @@ async def _safe_get_json(client: httpx.AsyncClient, path: str) -> Any | None:
             return resp.json()
     except Exception:  # noqa: BLE001
         return None
+    return None
+
+
+async def _safe_get_first_json(client: httpx.AsyncClient, paths: list[str]) -> Any | None:
+    """Try strictly read-only GET endpoints in order (e.g., OPNsense 25.7+ snake_case then camelCase)."""
+    for path in paths:
+        data = await _safe_get_json(client, path)
+        if data is not None:
+            return data
     return None
 
 
@@ -107,10 +158,34 @@ class OpnsenseDriver:
             if not isinstance(overview_items, list):
                 overview_items = []
 
-            # Optional read-only endpoints (gracefully skipped if key doesn't have their privilege)
+            # Optional read-only endpoints (gracefully skipped if key doesn't have their privilege).
+            # OPNsense 25.7+ enforces snake_case routes in ACLs; fall back to camelCase for older versions.
             firmware = await _safe_get_json(client, "/api/core/firmware/status")
-            arp_raw = await _safe_get_json(client, "/api/diagnostics/interface/getArp")
-            routes_raw = await _safe_get_json(client, "/api/diagnostics/interface/getRoutes")
+            arp_raw = await _safe_get_first_json(
+                client,
+                [
+                    "/api/diagnostics/interface/get_arp",
+                    "/api/diagnostics/interface/search_arp",
+                    "/api/diagnostics/interface/getArp",
+                    "/api/diagnostics/interface/searchArp",
+                ],
+            )
+            routes_raw = await _safe_get_first_json(
+                client,
+                [
+                    "/api/diagnostics/interface/get_routes",
+                    "/api/diagnostics/interface/getRoutes",
+                ],
+            )
+            kea_leases = await _safe_get_json(client, "/api/kea/leases4/search")
+            isc_leases = await _safe_get_first_json(
+                client,
+                [
+                    "/api/dhcpv4/leases/search_lease",
+                    "/api/dhcpv4/leases/searchLease",
+                ],
+            )
+            dnsmasq_leases = await _safe_get_json(client, "/api/dnsmasq/leases/search")
 
         # 1. Parse interfaces & VLAN subinterfaces
         interfaces_by_name: dict[str, InterfaceInfo] = {}
@@ -213,17 +288,28 @@ class OpnsenseDriver:
                 parent_iface.tagged_vlans = sorted(set(parent_iface.tagged_vlans) | vids)
                 parent_iface.is_trunk = True
 
-        # 2. Optional ARP table
+        # 2. Optional ARP table (capture hostname & OUI manufacturer if OPNsense includes them)
         arp_table: list[ArpEntry] = []
-        if isinstance(arp_raw, list):
-            for entry in arp_raw:
+        arp_rows = (
+            arp_raw.get("rows", [])
+            if isinstance(arp_raw, dict)
+            else (arp_raw if isinstance(arp_raw, list) else [])
+        )
+        if isinstance(arp_rows, list):
+            for entry in arp_rows:
                 if not isinstance(entry, dict):
                     continue
                 ip = str(entry.get("ip") or "").strip()
                 mac = _normalize_mac(entry.get("mac"))
                 iface = str(entry.get("intf") or entry.get("interface") or "").strip()
+                hostname = _clean_hostname(entry.get("hostname"))
+                vendor = str(entry.get("manufacturer") or "").strip() or None
                 if ip and mac:
-                    arp_table.append(ArpEntry(interface=iface, ip=ip, mac=mac))
+                    arp_table.append(
+                        ArpEntry(interface=iface, ip=ip, mac=mac, hostname=hostname, vendor=vendor)
+                    )
+
+        dhcp_leases = _parse_opnsense_dhcp_leases([kea_leases, isc_leases, dnsmasq_leases])
 
         # 3. Optional full routing table
         if isinstance(routes_raw, list):
@@ -268,6 +354,7 @@ class OpnsenseDriver:
             interfaces=list(interfaces_by_name.values()),
             vlans=sorted(vlan_info_map.values(), key=lambda v: v.vlan_id),
             arp_table=arp_table,
+            dhcp_leases=dhcp_leases,
             routes=routes,
             warnings=warnings,
         )

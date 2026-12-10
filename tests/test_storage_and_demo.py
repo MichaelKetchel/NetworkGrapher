@@ -9,7 +9,7 @@ import pytest
 from networkgrapher.discovery.collector import collect_site
 from networkgrapher.discovery.stitcher import build_topology_snapshot
 from networkgrapher.models.site import list_site_files, load_site
-from networkgrapher.models.topology import NodePosition
+from networkgrapher.models.topology import DeviceRole, LinkType, NodePosition
 from networkgrapher.storage.store import TopologyStore
 
 
@@ -50,8 +50,12 @@ async def test_demo_site_end_to_end_and_sqlite_per_site_isolation(tmp_path: Path
 
     collected = await collect_site(demo_site)
     snap = build_topology_snapshot(demo_site, collected)
-    assert len(snap.devices) == 6
-    assert len(snap.links) >= 7
+    infra_devices = [d for d in snap.devices if d.role != DeviceRole.CLIENT]
+    client_devices = [d for d in snap.devices if d.role == DeviceRole.CLIENT]
+    assert len(infra_devices) == 6
+    assert len(client_devices) == 7
+    assert len([l for l in snap.links if l.link_type != LinkType.CLIENT]) >= 7
+    assert len([l for l in snap.links if l.link_type == LinkType.CLIENT]) == 7
     assert any(g.protocol == "mlag" for g in snap.ha_groups)
     assert snap.read_only is True
 

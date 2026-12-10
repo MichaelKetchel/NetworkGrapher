@@ -13,6 +13,7 @@ import {
   Cpu,
   Monitor,
   Box,
+  Laptop,
 } from 'lucide-vue-next'
 import type { DeviceFactSheet } from '../types/topology'
 
@@ -32,6 +33,7 @@ const props = defineProps<{
     highlighted: boolean
     handleCounts?: HandleCounts
     hostedGuestCount?: number
+    attachedClientCount?: number
   }
 }>()
 
@@ -78,6 +80,8 @@ const roleMeta = computed(() => {
       return { icon: Monitor, accent: '#38bdf8', label: 'VM' }
     case 'container':
       return { icon: Box, accent: '#2dd4bf', label: 'Container' }
+    case 'client':
+      return { icon: Laptop, accent: '#f472b6', label: 'Client' }
     default:
       return { icon: HelpCircle, accent: '#64748b', label: 'Neighbor' }
   }
@@ -90,6 +94,26 @@ const upInterfaces = computed(
 const totalPoeWatts = computed(() => {
   const sum = props.data.device.interfaces.reduce((acc, i) => acc + (i.poe_watts ?? 0), 0)
   return sum > 0 ? sum.toFixed(1) : null
+})
+
+const isClient = computed(() => props.data.device.role === 'client')
+
+const clientPort = computed(() => props.data.device.interfaces[0]?.parent_bridge ?? '')
+
+const clientVlanLabel = computed(() => {
+  const nic = props.data.device.interfaces[0]
+  if (!nic) return null
+  if (nic.access_vlan !== null) return `VLAN ${nic.access_vlan}`
+  if (nic.tagged_vlans.length > 0) return `VLAN ${nic.tagged_vlans.join(',')}`
+  return null
+})
+
+const clientSourceTag = computed(() => {
+  const caps = props.data.device.capabilities ?? []
+  if (caps.includes('dhcp')) return 'DHCP'
+  if (caps.includes('ptr')) return 'DNS'
+  if (caps.includes('static_ip') || caps.includes('arp')) return 'ARP'
+  return 'L2'
 })
 
 const haBadge = computed(() => {
@@ -109,6 +133,7 @@ const haBadge = computed(() => {
       'is-dimmed': data.dimmed,
       'is-highlighted': data.highlighted,
       'is-stub': data.device.status === 'discovered_neighbor',
+      'is-client': isClient,
       'is-stopped': data.device.status === 'stopped',
       'is-error': data.device.status === 'unreachable',
     }"
@@ -154,7 +179,12 @@ const haBadge = computed(() => {
       <div class="mgmt-ip">{{ data.device.management_ip }}</div>
     </div>
 
-    <div class="node-footer">
+    <div v-if="isClient" class="node-footer">
+      <span v-if="clientPort" class="pill mono">{{ clientPort }}</span>
+      <span v-if="clientVlanLabel" class="pill pill-vlan">{{ clientVlanLabel }}</span>
+      <span class="pill pill-client">{{ clientSourceTag }}</span>
+    </div>
+    <div v-else class="node-footer">
       <span class="pill">{{ upInterfaces }}/{{ data.device.interfaces.length }} up</span>
       <span v-if="data.device.vlans.length" class="pill pill-vlan">
         {{ data.device.vlans.length }} VLANs
@@ -165,6 +195,13 @@ const haBadge = computed(() => {
         title="Hosted VMs and LXC containers"
       >
         {{ data.hostedGuestCount }} guests
+      </span>
+      <span
+        v-if="data.attachedClientCount && data.attachedClientCount > 0"
+        class="pill pill-client"
+        title="Discovered end-user / IoT clients attached to access ports"
+      >
+        {{ data.attachedClientCount }} clients
       </span>
       <span
         v-if="haBadge"
@@ -236,6 +273,10 @@ const haBadge = computed(() => {
 
 .device-node.is-stub {
   border-style: dashed;
+  background: #0f172a;
+}
+
+.device-node.is-client {
   background: #0f172a;
 }
 
@@ -354,6 +395,16 @@ const haBadge = computed(() => {
   background: rgba(249, 115, 22, 0.14);
   border-color: rgba(249, 115, 22, 0.38);
   color: #fdba74;
+}
+
+.pill-client {
+  background: rgba(244, 114, 182, 0.14);
+  border-color: rgba(244, 114, 182, 0.38);
+  color: #f9a8d4;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .pill-ha {

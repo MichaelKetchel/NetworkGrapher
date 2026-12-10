@@ -170,7 +170,7 @@ def reconcile_snapshot_with_netbox(
     live_infra = [
         d
         for d in snapshot.devices
-        if d.role not in (DeviceRole.VM, DeviceRole.CONTAINER)
+        if d.role not in (DeviceRole.VM, DeviceRole.CONTAINER, DeviceRole.CLIENT)
         and d.status != DeviceStatus.DISCOVERED_NEIGHBOR
     ]
     live_guests = [
@@ -499,7 +499,7 @@ def reconcile_snapshot_with_netbox(
     cable_audits: list[NetBoxCableAudit] = []
 
     for link in snapshot.links:
-        if link.link_type == LinkType.VIRTUAL:
+        if link.link_type in (LinkType.VIRTUAL, LinkType.CLIENT):
             continue
         src_dev = live_by_id.get(link.source_id)
         dst_dev = live_by_id.get(link.target_id)

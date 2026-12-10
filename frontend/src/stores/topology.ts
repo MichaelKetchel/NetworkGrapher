@@ -72,6 +72,7 @@ export const useTopologyStore = defineStore('topology', () => {
   const showInferredLinks = ref<boolean>(true)
   const showHypervisors = ref<boolean>(true)
   const showGuests = ref<boolean>(false)
+  const showClients = ref<boolean>(false)
   const edgeRoutingMode = ref<'curved' | 'orthogonal'>('curved')
   const layoutDirection = ref<LayoutDirection>(readSavedLayoutDirection())
   const hiddenNodeIds = ref<string[]>([])
@@ -104,6 +105,7 @@ export const useTopologyStore = defineStore('topology', () => {
     d.status === 'discovered_neighbor' && MAC_ONLY_RE.test(d.hostname.trim())
 
   const isGuestDevice = (d: DeviceFactSheet) => d.role === 'vm' || d.role === 'container'
+  const isClientDevice = (d: DeviceFactSheet) => d.role === 'client'
 
   const unnamedEndpointCount = computed(() =>
     (snapshot.value?.devices ?? []).filter(isUnnamedEndpoint).length
@@ -117,12 +119,35 @@ export const useTopologyStore = defineStore('topology', () => {
     (snapshot.value?.devices ?? []).filter(isGuestDevice).length
   )
 
+  const clientCount = computed(() =>
+    (snapshot.value?.devices ?? []).filter(isClientDevice).length
+  )
+
   const hostedGuestsByDevice = computed<Record<string, DeviceFactSheet[]>>(() => {
     const map: Record<string, DeviceFactSheet[]> = {}
     for (const d of snapshot.value?.devices ?? []) {
-      if (!d.parent_device_id) continue
+      if (!d.parent_device_id || isClientDevice(d)) continue
       if (!map[d.parent_device_id]) map[d.parent_device_id] = []
       map[d.parent_device_id].push(d)
+    }
+    return map
+  })
+
+  const attachedClientsByDevice = computed<Record<string, DeviceFactSheet[]>>(() => {
+    const map: Record<string, DeviceFactSheet[]> = {}
+    for (const d of snapshot.value?.devices ?? []) {
+      if (!d.parent_device_id || !isClientDevice(d)) continue
+      if (!map[d.parent_device_id]) map[d.parent_device_id] = []
+      map[d.parent_device_id].push(d)
+    }
+    for (const list of Object.values(map)) {
+      list.sort((a, b) => {
+        const portA = a.interfaces[0]?.parent_bridge ?? ''
+        const portB = b.interfaces[0]?.parent_bridge ?? ''
+        const pCmp = portA.localeCompare(portB, undefined, { numeric: true, sensitivity: 'base' })
+        if (pCmp !== 0) return pCmp
+        return a.hostname.localeCompare(b.hostname)
+      })
     }
     return map
   })
@@ -145,6 +170,10 @@ export const useTopologyStore = defineStore('topology', () => {
       if (hideUnnamedEndpoints.value && isUnnamedEndpoint(d)) return false
       if (!showHypervisors.value && (d.role === 'hypervisor' || isGuestDevice(d))) return false
       if (!showGuests.value && isGuestDevice(d)) return false
+      if (isClientDevice(d)) {
+        if (!showClients.value) return false
+        if (d.parent_device_id && hiddenNodeSet.value.has(d.parent_device_id)) return false
+      }
       return true
     })
   })
@@ -472,6 +501,7 @@ export const useTopologyStore = defineStore('topology', () => {
     showInferredLinks,
     showHypervisors,
     showGuests,
+    showClients,
     edgeRoutingMode,
     layoutDirection,
     setLayoutDirection,
@@ -480,7 +510,9 @@ export const useTopologyStore = defineStore('topology', () => {
     unnamedEndpointCount,
     hypervisorCount,
     guestCount,
+    clientCount,
     hostedGuestsByDevice,
+    attachedClientsByDevice,
     inferredLinkCount,
     visibleDevices,
     visibleLinks,

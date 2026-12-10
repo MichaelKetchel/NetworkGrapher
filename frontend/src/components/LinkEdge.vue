@@ -74,6 +74,16 @@ const speedLabel = computed(() => {
           : ''
     return `${bridgeLabel}${vlanPart}`
   }
+  if (link.link_type === 'client') {
+    const portLabel = shortPort(link.source_interface)
+    const vlanPart =
+      link.vlans.length === 1
+        ? ` · V${link.vlans[0]}`
+        : link.vlans.length > 1
+          ? ` · ${link.vlans.length}V`
+          : ''
+    return `${portLabel}${vlanPart}`
+  }
   return speedText || link.source_interface
 })
 
@@ -81,6 +91,7 @@ const hasMismatch = computed(() => (props.data?.link.vlan_mismatch.length ?? 0) 
 
 const speedColor = computed(() => {
   if (props.data?.link.link_type === 'virtual') return '#a78bfa'
+  if (props.data?.link.link_type === 'client') return '#f472b6'
   const speed = props.data?.link.speed_mbps ?? 0
   if (speed >= 100000) return '#6366f1' // 100G+ core / MLAG (indigo)
   if (speed >= 10000) return '#14b8a6' // 10G–40G uplink/access (teal)
@@ -96,7 +107,14 @@ const edgeStyle = computed(() => {
 
   const speed = link?.speed_mbps ?? 0
   let stroke = speedColor.value
-  let strokeWidth = speed >= 100000 ? 3.2 : speed >= 10000 ? 2.2 : 1.6
+  let strokeWidth =
+    link?.link_type === 'client'
+      ? 1.4
+      : speed >= 100000
+        ? 3.2
+        : speed >= 10000
+          ? 2.2
+          : 1.6
 
   if (hasMismatch.value) {
     stroke = '#f59e0b'
@@ -121,7 +139,9 @@ const edgeStyle = computed(() => {
         ? '6 4'
         : link?.link_type === 'virtual'
           ? '3 4'
-          : undefined,
+          : link?.link_type === 'client'
+            ? '2 4'
+            : undefined,
     opacity: dimmed ? 0.14 : 1,
     transition: 'opacity 0.15s ease, stroke-width 0.15s ease',
   }
@@ -130,7 +150,8 @@ const edgeStyle = computed(() => {
 const showPortDetail = computed(() => props.data?.selected || props.data?.focused)
 
 const showBadge = computed(() => {
-  if (props.data?.link.link_type !== 'virtual') return true
+  const lt = props.data?.link.link_type
+  if (lt !== 'virtual' && lt !== 'client') return true
   return Boolean(props.data?.selected || props.data?.focused || props.data?.highlighted)
 })
 

@@ -27,6 +27,7 @@ const ROLE_TIER: Record<string, number> = {
   hypervisor: 4,
   vm: 5,
   container: 5,
+  client: 5,
   unknown: 6,
 }
 
@@ -94,10 +95,10 @@ export function computeNodeRanks(
     }
   }
 
-  // Ensure guests always sit one tier beyond their hosting hypervisor
+  // Ensure guests and discovered clients always sit one tier beyond their parent host/switch
   for (const d of devices) {
     if (
-      (d.role === 'vm' || d.role === 'container') &&
+      (d.role === 'vm' || d.role === 'container' || d.role === 'client') &&
       d.parent_device_id &&
       rank.has(d.parent_device_id)
     ) {
@@ -143,9 +144,9 @@ export function identifyPackedLeafGroups(
   for (const d of devices) {
     if (inActiveGroup.has(d.id)) continue
 
-    // Always pack VMs / LXCs under their hosting hypervisor
+    // Always pack VMs / LXCs under their hypervisor and end-device clients under their switch/AP
     if (
-      (d.role === 'vm' || d.role === 'container') &&
+      (d.role === 'vm' || d.role === 'container' || d.role === 'client') &&
       d.parent_device_id &&
       byId.has(d.parent_device_id)
     ) {
@@ -171,6 +172,12 @@ export function identifyPackedLeafGroups(
       const statusA = a.status === 'online' ? 0 : 1
       const statusB = b.status === 'online' ? 0 : 1
       if (statusA !== statusB) return statusA - statusB
+      if (a.role === 'client' && b.role === 'client') {
+        const portA = a.interfaces[0]?.parent_bridge ?? ''
+        const portB = b.interfaces[0]?.parent_bridge ?? ''
+        const portCmp = portA.localeCompare(portB, undefined, { numeric: true, sensitivity: 'base' })
+        if (portCmp !== 0) return portCmp
+      }
       const vmA = a.vmid ?? Number.MAX_SAFE_INTEGER
       const vmB = b.vmid ?? Number.MAX_SAFE_INTEGER
       if (vmA !== vmB) return vmA - vmB

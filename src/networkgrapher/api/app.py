@@ -11,6 +11,7 @@ from networkgrapher.backup.differ import compute_config_diff
 from networkgrapher.config import settings
 from networkgrapher.discovery.collector import collect_site
 from networkgrapher.discovery.drift import diff_snapshots
+from networkgrapher.discovery.enrichment import resolve_site_client_ptr_hostnames
 from networkgrapher.discovery.stitcher import build_topology_snapshot
 from networkgrapher.integrations.netbox_client import fetch_netbox_dataset
 from networkgrapher.integrations.netbox_diff import reconcile_snapshot_with_netbox
@@ -107,7 +108,13 @@ async def discover_site(site_id: str) -> TopologySnapshot:
     """Trigger strictly read-only discovery for a single site and persist the snapshot."""
     site = _get_site_or_404(site_id)
     devices = await collect_site(site)
-    snapshot = build_topology_snapshot(site, devices, store.get_layout(site_id))
+    ptr_hostnames = await resolve_site_client_ptr_hostnames(devices)
+    snapshot = build_topology_snapshot(
+        site,
+        devices,
+        store.get_layout(site_id),
+        ptr_hostnames=ptr_hostnames,
+    )
     snapshot.hidden_node_ids = store.get_hidden_nodes(site_id)
     store.save_snapshot(snapshot)
     return snapshot

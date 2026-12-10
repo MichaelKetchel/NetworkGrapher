@@ -17,6 +17,7 @@ class DeviceRole(StrEnum):
     HYPERVISOR = "hypervisor"
     VM = "vm"
     CONTAINER = "container"
+    CLIENT = "client"
     UNKNOWN = "unknown"
 
 
@@ -34,6 +35,7 @@ class LinkType(StrEnum):
     INFERRED_MAC = "inferred_mac"
     L3_GATEWAY = "l3_gateway"
     VIRTUAL = "virtual"
+    CLIENT = "client"
 
 
 class InterfaceInfo(BaseModel):
@@ -83,6 +85,18 @@ class ArpEntry(BaseModel):
     interface: str
     ip: str
     mac: str
+    hostname: str | None = None
+    vendor: str | None = None
+
+
+class DhcpLease(BaseModel):
+    """Optional DHCP lease mapping IP/MAC to a client hostname."""
+
+    mac: str
+    ip: str
+    hostname: str = ""
+    interface: str = ""
+    state: str = ""
 
 
 class MacEntry(BaseModel):
@@ -129,6 +143,7 @@ class DeviceFactSheet(BaseModel):
     lldp_neighbors: list[LldpNeighbor] = Field(default_factory=list)
     vlans: list[VlanInfo] = Field(default_factory=list)
     arp_table: list[ArpEntry] = Field(default_factory=list)
+    dhcp_leases: list[DhcpLease] = Field(default_factory=list)
     mac_table: list[MacEntry] = Field(default_factory=list)
     routes: list[RouteEntry] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)

@@ -335,6 +335,7 @@ async function rebuildGraph(forceAutoLayout = false, persistLayout = true) {
         dimmed: isDimmed,
         handleCounts: handleCountsByDevice[device.id],
         hostedGuestCount: (store.hostedGuestsByDevice[device.id] ?? []).length,
+        attachedClientCount: (store.attachedClientsByDevice[device.id] ?? []).length,
       },
     }
   })
@@ -419,7 +420,7 @@ watch(
 )
 
 watch(
-  () => [store.showHypervisors, store.showGuests],
+  () => [store.showHypervisors, store.showGuests, store.showClients],
   async () => {
     await rebuildGraph(true, false)
     await nextTick()
@@ -540,6 +541,9 @@ defineExpose({
       <span v-if="store.hypervisorCount > 0" class="legend-item">
         <span class="swatch swatch-virtual" /> Virtual bridge
       </span>
+      <span v-if="store.clientCount > 0 && store.showClients" class="legend-item">
+        <span class="swatch swatch-client" /> Client
+      </span>
     </div>
 
     <div v-if="store.snapshot && store.snapshot.devices.length === 0" class="empty-overlay">
@@ -608,6 +612,16 @@ defineExpose({
     #a78bfa 3px,
     transparent 3px,
     transparent 6px
+  );
+}
+
+.swatch-client {
+  background: repeating-linear-gradient(
+    to right,
+    #f472b6 0,
+    #f472b6 2px,
+    transparent 2px,
+    transparent 5px
   );
 }
 

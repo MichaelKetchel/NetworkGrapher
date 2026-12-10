@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     frontend_dist_dir: Path = _REPO_ROOT / "frontend" / "dist"
     discovery_concurrency: int = 8
     device_timeout_seconds: int = 20
+    enable_ptr_lookup: bool = True
+    ptr_lookup_timeout_seconds: float = 1.5
 
     @property
     def db_path(self) -> Path:

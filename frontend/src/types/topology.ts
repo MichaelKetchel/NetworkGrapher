@@ -7,6 +7,7 @@ export type DeviceRole =
   | 'hypervisor'
   | 'vm'
   | 'container'
+  | 'client'
   | 'unknown'
 
 export type DeviceStatus =
@@ -16,7 +17,7 @@ export type DeviceStatus =
   | 'stopped'
   | 'discovered_neighbor'
 
-export type LinkType = 'physical' | 'lag' | 'inferred_mac' | 'l3_gateway' | 'virtual'
+export type LinkType = 'physical' | 'lag' | 'inferred_mac' | 'l3_gateway' | 'virtual' | 'client'
 
 export interface SiteSummary {
   id: string
@@ -67,6 +68,16 @@ export interface ArpEntry {
   interface: string
   ip: string
   mac: string
+  hostname?: string | null
+  vendor?: string | null
+}
+
+export interface DhcpLease {
+  mac: string
+  ip: string
+  hostname: string
+  interface: string
+  state: string
 }
 
 export interface MacEntry {
@@ -106,6 +117,7 @@ export interface DeviceFactSheet {
   lldp_neighbors: LldpNeighbor[]
   vlans: VlanInfo[]
   arp_table: ArpEntry[]
+  dhcp_leases?: DhcpLease[]
   mac_table: MacEntry[]
   routes: RouteEntry[]
   warnings: string[]

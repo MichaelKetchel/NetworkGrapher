@@ -8,6 +8,7 @@ from networkgrapher.models.topology import (
     DeviceFactSheet,
     DeviceRole,
     DeviceStatus,
+    DhcpLease,
     InterfaceInfo,
     LldpNeighbor,
     MacEntry,
@@ -104,12 +105,17 @@ def _demo_fixtures() -> dict[str, DeviceFactSheet]:
             arp_table=[
                 ArpEntry(interface="X2", ip="10.0.10.2", mac="00:1c:73:aa:01:01"),
                 ArpEntry(interface="X2", ip="10.0.10.3", mac="00:1c:73:aa:02:01"),
-                ArpEntry(interface="X2:V20", ip="10.0.20.51", mac="a4:5e:60:10:20:01"),
-                ArpEntry(interface="X2:V20", ip="10.0.20.52", mac="a4:5e:60:10:20:02"),
-                ArpEntry(interface="X2:V30", ip="10.0.30.14", mac="00:04:f2:30:00:14"),
+                ArpEntry(interface="X2:V20", ip="10.0.20.51", mac="00:03:93:10:20:01"),
+                ArpEntry(interface="X2:V20", ip="10.0.20.52", mac="00:1e:c9:10:20:02"),
+                ArpEntry(interface="X2:V30", ip="10.0.30.14", mac="00:00:5e:00:53:14"),
                 ArpEntry(interface="X2:V40", ip="10.0.40.10", mac="52:54:00:40:00:10"),
                 ArpEntry(interface="X2:V40", ip="10.0.40.11", mac="52:54:00:40:00:11"),
-                ArpEntry(interface="X2:V99", ip="10.0.99.42", mac="bc:9f:ef:99:00:42"),
+                ArpEntry(interface="X2:V99", ip="10.0.99.42", mac="e4:5f:01:99:00:42"),
+            ],
+            dhcp_leases=[
+                DhcpLease(mac="00:03:93:10:20:01", ip="10.0.20.51", hostname="eng-macbook-01", interface="X2:V20", state="active"),
+                DhcpLease(mac="00:1e:c9:10:20:02", ip="10.0.20.52", hostname="workstation-02", interface="X2:V20", state="active"),
+                DhcpLease(mac="e4:5f:01:99:00:42", ip="10.0.99.42", hostname="lobby-display-pi", interface="X2:V99", state="active"),
             ],
             routes=[
                 RouteEntry(destination="0.0.0.0/0", next_hop="198.51.100.1", interface="X1", protocol="static"),
@@ -358,6 +364,12 @@ def _demo_fixtures() -> dict[str, DeviceFactSheet]:
                 VlanInfo(vlan_id=30, name="Voice"),
                 VlanInfo(vlan_id=99, name="Guest"),
             ],
+            mac_table=[
+                MacEntry(mac="00:03:93:10:20:01", interface="Ethernet1", vlan_id=20),
+                MacEntry(mac="e4:5f:01:99:00:42", interface="Ethernet1", vlan_id=99),
+                MacEntry(mac="00:1e:c9:10:20:02", interface="Ethernet2", vlan_id=20),
+                MacEntry(mac="00:00:5e:00:53:14", interface="Ethernet2", vlan_id=30),
+            ],
         ),
         "sw-access-02": DeviceFactSheet(
             id="sw-access-02",
@@ -417,6 +429,10 @@ def _demo_fixtures() -> dict[str, DeviceFactSheet]:
                 VlanInfo(vlan_id=30, name="Voice"),
                 VlanInfo(vlan_id=99, name="Guest"),
             ],
+            mac_table=[
+                # L2-only IoT/sensor MAC with randomized locally-administered prefix (no ARP/DHCP)
+                MacEntry(mac="02:00:5e:00:53:99", interface="Ethernet1", vlan_id=99),
+            ],
         ),
         "sw-lab-01": DeviceFactSheet(
             id="sw-lab-01",
@@ -461,6 +477,11 @@ def _demo_fixtures() -> dict[str, DeviceFactSheet]:
             vlans=[
                 VlanInfo(vlan_id=10, name="Mgmt"),
                 VlanInfo(vlan_id=40, name="Servers"),
+            ],
+            mac_table=[
+                # Static-IP servers (ARP-only, no DHCP leases — mirrors static-only networks)
+                MacEntry(mac="52:54:00:40:00:10", interface="Ethernet1", vlan_id=40),
+                MacEntry(mac="52:54:00:40:00:11", interface="Ethernet1", vlan_id=40),
             ],
         ),
     }

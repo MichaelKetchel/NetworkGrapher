@@ -20,6 +20,42 @@ from networkgrapher.models.topology import (
 )
 
 
+def _extract_sonicwall_arp_entries(payloads: list[Any]) -> list[ArpEntry]:
+    """Normalize SonicOS static (/arp/entries) and dynamic (/reporting/arp/cache) ARP payloads."""
+    entries: list[ArpEntry] = []
+    seen: set[tuple[str, str]] = set()
+    for payload in payloads:
+        if isinstance(payload, list):
+            raw_list = payload
+        elif isinstance(payload, dict):
+            raw_list = (
+                payload.get("arp_cache")
+                or payload.get("entries")
+                or payload.get("arp", {}).get("entries", [])
+                or payload.get("arp", {}).get("cache", [])
+            )
+        else:
+            raw_list = []
+        if not isinstance(raw_list, list):
+            continue
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            entry = item.get("entry", item) if isinstance(item.get("entry"), dict) else item
+            ip = str(entry.get("ip") or entry.get("ip_address") or "").strip()
+            mac = str(entry.get("mac") or entry.get("mac_address") or "").strip().lower()
+            if not ip or not mac:
+                continue
+            key = (ip, mac)
+            if key in seen:
+                continue
+            seen.add(key)
+            iface = str(entry.get("interface") or entry.get("interface_name") or "").strip()
+            hostname = str(entry.get("name") or entry.get("hostname") or "").strip() or None
+            entries.append(ArpEntry(interface=iface, ip=ip, mac=mac, hostname=hostname))
+    return entries
+
+
 class SonicWallDriver:
     """Read-only SonicOS REST API collector (uses GET-only endpoints after auth).
 
@@ -90,6 +126,9 @@ class SonicWallDriver:
             try:
                 version_data = await self._safe_get(client, "/version", req_headers, warnings)
                 ifaces_data = await self._safe_get(client, "/interfaces/ipv4", req_headers, warnings)
+                arp_cache_data = await self._safe_get(
+                    client, "/reporting/arp/cache", req_headers, warnings, optional=True
+                )
                 arp_data = await self._safe_get(client, "/arp/entries", req_headers, warnings, optional=True)
                 routes_data = await self._safe_get(client, "/route-policies/ipv4", req_headers, warnings, optional=True)
             finally:
@@ -151,26 +190,7 @@ class SonicWallDriver:
                 parent_obj.tagged_vlans = sorted(set(parent_obj.tagged_vlans) | vids)
                 parent_obj.is_trunk = True
 
-        arp_table: list[ArpEntry] = []
-        raw_arp = (
-            arp_data
-            if isinstance(arp_data, list)
-            else (
-                arp_data.get("arp_cache")
-                or arp_data.get("arp", {}).get("entries", [])
-                if isinstance(arp_data, dict)
-                else []
-            )
-        )
-        for entry in raw_arp or []:
-            if isinstance(entry, dict) and entry.get("ip") and entry.get("mac"):
-                arp_table.append(
-                    ArpEntry(
-                        interface=str(entry.get("interface") or ""),
-                        ip=str(entry["ip"]),
-                        mac=str(entry["mac"]).lower(),
-                    )
-                )
+        arp_table = _extract_sonicwall_arp_entries([arp_cache_data, arp_data])
 
         routes: list[RouteEntry] = []
         raw_routes = routes_data.get("route_policies", []) if isinstance(routes_data, dict) else []

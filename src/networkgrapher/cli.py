@@ -13,10 +13,12 @@ from networkgrapher.backup.collector import run_site_config_backups
 from networkgrapher.config import settings
 from networkgrapher.discovery.collector import collect_site
 from networkgrapher.discovery.drift import diff_snapshots
+from networkgrapher.discovery.enrichment import resolve_site_client_ptr_hostnames
 from networkgrapher.discovery.stitcher import build_topology_snapshot
 from networkgrapher.integrations.netbox_client import fetch_netbox_dataset
 from networkgrapher.integrations.netbox_diff import reconcile_snapshot_with_netbox
 from networkgrapher.models.site import load_all_sites
+from networkgrapher.models.topology import DeviceRole, LinkType
 from networkgrapher.storage.store import TopologyStore
 
 app = typer.Typer(help="NetworkGrapher — multi-vendor read-only network topology mapper.")
@@ -58,9 +60,24 @@ def discover(site_id: str = typer.Argument("demo", help="Site ID from sites/<id>
     store = TopologyStore(settings.db_path)
 
     console.print(f"[bold cyan]Discovering site '{site.name}' ({len(site.devices)} devices, READ-ONLY)...[/bold cyan]")
-    devices = asyncio.run(collect_site(site))
-    snapshot = build_topology_snapshot(site, devices, store.get_layout(site.id))
+
+    async def _run() -> tuple[list, dict[str, str]]:
+        collected = await collect_site(site)
+        ptrs = await resolve_site_client_ptr_hostnames(collected)
+        return collected, ptrs
+
+    devices, ptr_hostnames = asyncio.run(_run())
+    snapshot = build_topology_snapshot(
+        site,
+        devices,
+        store.get_layout(site.id),
+        ptr_hostnames=ptr_hostnames,
+    )
     store.save_snapshot(snapshot)
+
+    infra_and_guests = [d for d in snapshot.devices if d.role != DeviceRole.CLIENT]
+    clients = [d for d in snapshot.devices if d.role == DeviceRole.CLIENT]
+    infra_links = [l for l in snapshot.links if l.link_type != LinkType.CLIENT]
 
     table = Table(title=f"Discovered Devices — {site.name}")
     table.add_column("Device", style="cyan")
@@ -69,7 +86,7 @@ def discover(site_id: str = typer.Argument("demo", help="Site ID from sites/<id>
     table.add_column("Status")
     table.add_column("Interfaces", justify="right")
     table.add_column("LLDP", justify="right")
-    for dev in snapshot.devices:
+    for dev in infra_and_guests:
         status_style = "green" if dev.status == "online" else ("yellow" if dev.status == "discovered_neighbor" else "red")
         table.add_row(
             dev.hostname,
@@ -80,9 +97,10 @@ def discover(site_id: str = typer.Argument("demo", help="Site ID from sites/<id>
             str(len(dev.lldp_neighbors)),
         )
     console.print(table)
+    client_suffix = f", and {len(clients)} clients" if clients else ""
     console.print(
-        f"[green]Stitched {len(snapshot.links)} links, "
-        f"{len(snapshot.vlans)} VLANs, and {len(snapshot.subnets)} subnets.[/green]"
+        f"[green]Stitched {len(infra_links)} links, "
+        f"{len(snapshot.vlans)} VLANs, {len(snapshot.subnets)} subnets{client_suffix}.[/green]"
     )
     for warn in snapshot.warnings:
         console.print(f"[yellow]Warning:[/yellow] {warn}")

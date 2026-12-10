@@ -41,8 +41,8 @@ def diff_snapshots(
     """Compare two historical TopologySnapshots and emit structured drift events."""
     events: list[DriftEvent] = []
 
-    prev_devs = {d.id: d for d in previous.devices}
-    curr_devs = {d.id: d for d in current.devices}
+    prev_devs = {d.id: d for d in previous.devices if d.role != DeviceRole.CLIENT}
+    curr_devs = {d.id: d for d in current.devices if d.role != DeviceRole.CLIENT}
     name_of = {
         **{d.id: d.hostname for d in previous.devices},
         **{d.id: d.hostname for d in current.devices},
@@ -156,9 +156,17 @@ def diff_snapshots(
                 )
             )
 
-    # 2. Physical / LAG / MAC Link changes
-    prev_links = {_link_key(l): l for l in previous.links if l.link_type != LinkType.VIRTUAL}
-    curr_links = {_link_key(l): l for l in current.links if l.link_type != LinkType.VIRTUAL}
+    # 2. Physical / LAG / MAC Link changes (ignore ephemeral virtual & client edge links)
+    prev_links = {
+        _link_key(l): l
+        for l in previous.links
+        if l.link_type not in (LinkType.VIRTUAL, LinkType.CLIENT)
+    }
+    curr_links = {
+        _link_key(l): l
+        for l in current.links
+        if l.link_type not in (LinkType.VIRTUAL, LinkType.CLIENT)
+    }
 
     for k, cur_l in curr_links.items():
         src_name = name_of.get(cur_l.source_id, cur_l.source_id)

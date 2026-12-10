@@ -9,6 +9,11 @@ from datetime import datetime, timezone
 
 import networkx as nx
 
+from networkgrapher.discovery.enrichment import (
+    is_unicast_client_mac,
+    lookup_oui_vendor,
+    normalize_mac,
+)
 from networkgrapher.models.site import SiteConfig
 from networkgrapher.models.topology import (
     DeviceFactSheet,
@@ -43,9 +48,12 @@ def _norm_if(name: str) -> str:
 
 
 def _is_virtual_interface(name: str) -> bool:
-    """Return True for L3 virtual interfaces (SVIs, Loopbacks) that are not physical cables."""
+    """Return True for L3 virtual or CPU pseudo-interfaces that are not physical cables."""
     lower = name.strip().lower()
-    return lower.startswith(("vlan", "loopback", "lo", "null", "tunnel", "vxlan"))
+    return (
+        lower.startswith(("vlan", "loopback", "lo", "null", "tunnel", "vxlan", "cpu"))
+        or lower in ("self", "router", "drop", "switch", "sup-eth1")
+    )
 
 
 def _iface_vlans(iface: InterfaceInfo | None) -> set[int]:
@@ -90,6 +98,7 @@ def build_topology_snapshot(
     site: SiteConfig,
     collected_devices: list[DeviceFactSheet],
     saved_positions: dict[str, NodePosition] | None = None,
+    ptr_hostnames: dict[str, str] | None = None,
 ) -> TopologySnapshot:
     """Correlate raw device facts into a unified L1/L2/VLAN/L3 TopologySnapshot."""
     # Separate primary devices from discovered virtualization guests so we can deduplicate
@@ -588,6 +597,292 @@ def build_topology_snapshot(
                 f"{dst_name} ({link.target_interface}) — {detail}"
             )
 
+    # 3a. Discover End-Device / Client Layer by correlating switch FDB MAC tables
+    #     with router/L3-switch ARP tables, optional DHCP leases, optional PTR DNS, and OUI vendors.
+    #     Works equally well on DHCP networks and static-IP-only networks (ARP + FDB + OUI/PTR).
+    known_device_macs: set[str] = set()
+    known_device_ips: set[str] = set()
+    for dev in devices_by_id.values():
+        if dev.management_ip and dev.management_ip != "unknown":
+            known_device_ips.add(dev.management_ip.strip())
+        if dev.ha_system_id:
+            norm_ha = normalize_mac(dev.ha_system_id)
+            if norm_ha:
+                known_device_macs.add(norm_ha)
+        if dev.status == DeviceStatus.DISCOVERED_NEIGHBOR:
+            norm_stub = normalize_mac(dev.hostname)
+            if norm_stub:
+                known_device_macs.add(norm_stub)
+        for iface in dev.interfaces:
+            norm_m = normalize_mac(iface.mac_address)
+            if norm_m:
+                known_device_macs.add(norm_m)
+            for cidr in iface.ip_addresses:
+                ip_only = cidr.split("/", 1)[0].strip()
+                if ip_only:
+                    known_device_ips.add(ip_only)
+        for nbr in dev.lldp_neighbors:
+            norm_ch = normalize_mac(nbr.remote_chassis_id)
+            if norm_ch:
+                known_device_macs.add(norm_ch)
+
+    for mac_key in mac_to_device_iface:
+        norm_m = normalize_mac(mac_key)
+        if norm_m:
+            known_device_macs.add(norm_m)
+
+    # Index ARP & optional DHCP metadata across all inventoried devices
+    mac_ips: dict[str, list[str]] = defaultdict(list)
+    mac_dhcp_host: dict[str, str] = {}
+    mac_arp_host: dict[str, str] = {}
+    mac_arp_vendor: dict[str, str] = {}
+    mac_has_arp: set[str] = set()
+    mac_has_dhcp: set[str] = set()
+
+    def _record_ip(mac_norm: str, ip_raw: str) -> None:
+        ip_clean = ip_raw.strip()
+        if not ip_clean:
+            return
+        if ip_clean not in mac_ips[mac_norm]:
+            mac_ips[mac_norm].append(ip_clean)
+        if ip_clean in known_device_ips:
+            known_device_macs.add(mac_norm)
+
+    for dev in collected_devices:
+        for lease in dev.dhcp_leases:
+            norm_m = normalize_mac(lease.mac)
+            if not norm_m:
+                continue
+            mac_has_dhcp.add(norm_m)
+            _record_ip(norm_m, lease.ip)
+            host_clean = lease.hostname.strip().rstrip(".")
+            if host_clean and norm_m not in mac_dhcp_host:
+                mac_dhcp_host[norm_m] = host_clean
+        for arp in dev.arp_table:
+            norm_m = normalize_mac(arp.mac)
+            if not norm_m:
+                continue
+            mac_has_arp.add(norm_m)
+            _record_ip(norm_m, arp.ip)
+            if arp.hostname and arp.hostname.strip() and norm_m not in mac_arp_host:
+                mac_arp_host[norm_m] = arp.hostname.strip().rstrip(".")
+            if arp.vendor and arp.vendor.strip() and norm_m not in mac_arp_vendor:
+                mac_arp_vendor[norm_m] = arp.vendor.strip()
+
+    # Mark all inter-device infrastructure ports (LLDP / MAC-inferred / LAG / HA peer-link)
+    # so client MACs seen transiting inter-switch or hypervisor uplinks never attach to transit ports.
+    infra_ports: set[tuple[str, str]] = set()
+    for edge in raw_edges.values():
+        if edge["link_type"] == LinkType.VIRTUAL:
+            continue
+        src_dev = devices_by_id.get(edge["source_id"])
+        dst_dev = devices_by_id.get(edge["target_id"])
+        if not src_dev or not dst_dev:
+            continue
+        if (
+            src_dev.status == DeviceStatus.DISCOVERED_NEIGHBOR
+            or dst_dev.status == DeviceStatus.DISCOVERED_NEIGHBOR
+        ):
+            continue
+        infra_ports.add((src_dev.id, _norm_if(edge["source_interface"])))
+        infra_ports.add((dst_dev.id, _norm_if(edge["target_interface"])))
+        if edge["src_lag"]:
+            infra_ports.add((src_dev.id, _norm_if(edge["src_lag"])))
+        if edge["dst_lag"]:
+            infra_ports.add((dst_dev.id, _norm_if(edge["dst_lag"])))
+
+    for dev in collected_devices:
+        if dev.ha_peer_link:
+            peer_norm = _norm_if(dev.ha_peer_link)
+            infra_ports.add((dev.id, peer_norm))
+            for iface in dev.interfaces:
+                if iface.lag_member_of and _norm_if(iface.lag_member_of) == peer_norm:
+                    infra_ports.add((dev.id, _norm_if(iface.name)))
+
+    # Collect per-port MAC counts and candidate non-infra client observations
+    fdb_port_macs: dict[tuple[str, str], set[str]] = defaultdict(set)
+    # client_mac -> {(dev_id, norm_port): {"raw_iface": str, "vlans": set[int]}}
+    client_obs: dict[str, dict[tuple[str, str], dict]] = defaultdict(dict)
+
+    for dev in collected_devices:
+        if dev.role in (DeviceRole.VM, DeviceRole.CONTAINER, DeviceRole.CLIENT):
+            continue
+        if dev.status == DeviceStatus.DISCOVERED_NEIGHBOR or not dev.mac_table:
+            continue
+        for mac_entry in dev.mac_table:
+            if _is_virtual_interface(mac_entry.interface):
+                continue
+            norm_m = normalize_mac(mac_entry.mac)
+            if not norm_m:
+                continue
+            norm_port = _norm_if(mac_entry.interface)
+            fdb_port_macs[(dev.id, norm_port)].add(norm_m)
+
+        for mac_entry in dev.mac_table:
+            if _is_virtual_interface(mac_entry.interface):
+                continue
+            norm_m = normalize_mac(mac_entry.mac)
+            if not norm_m or not is_unicast_client_mac(norm_m) or norm_m in known_device_macs:
+                continue
+            norm_port = _norm_if(mac_entry.interface)
+            if (dev.id, norm_port) in infra_ports:
+                continue
+            iface_obj = _find_interface(dev, mac_entry.interface)
+            if iface_obj and iface_obj.lag_member_of:
+                if (dev.id, _norm_if(iface_obj.lag_member_of)) in infra_ports:
+                    continue
+            slot = client_obs[norm_m].get((dev.id, norm_port))
+            if slot is None:
+                slot = {
+                    "raw_iface": iface_obj.name if iface_obj else mac_entry.interface.strip(),
+                    "vlans": set(),
+                }
+                client_obs[norm_m][(dev.id, norm_port)] = slot
+            if mac_entry.vlan_id is not None:
+                slot["vlans"].add(mac_entry.vlan_id)
+            elif iface_obj and iface_obj.access_vlan is not None:
+                slot["vlans"].add(iface_obj.access_vlan)
+
+    _client_parent_role_order = {
+        DeviceRole.AP: 0,
+        DeviceRole.ACCESS_SWITCH: 1,
+        DeviceRole.UNKNOWN: 2,
+        DeviceRole.CORE_SWITCH: 3,
+        DeviceRole.HYPERVISOR: 4,
+        DeviceRole.ROUTER: 5,
+        DeviceRole.FIREWALL: 6,
+    }
+    ptr_map = ptr_hostnames or {}
+
+    def _pick_primary_ip(ips: list[str]) -> str:
+        ipv4_global: list[str] = []
+        ipv6_global: list[str] = []
+        fallback: list[str] = []
+        for ip_s in ips:
+            try:
+                addr = ipaddress.ip_address(ip_s)
+            except ValueError:
+                continue
+            if addr.is_link_local or addr.is_loopback:
+                fallback.append(ip_s)
+            elif addr.version == 4:
+                ipv4_global.append(ip_s)
+            else:
+                ipv6_global.append(ip_s)
+        if ipv4_global:
+            return ipv4_global[0]
+        if ipv6_global:
+            return ipv6_global[0]
+        return fallback[0] if fallback else "unknown"
+
+    site_has_dhcp_leases = bool(mac_has_dhcp)
+
+    for norm_m in sorted(client_obs.keys()):
+        obs_by_port = client_obs[norm_m]
+        ranked_ports: list[tuple[int, int, int, str, str, str, set[int]]] = []
+        for (dev_id, norm_port), meta in obs_by_port.items():
+            parent_dev = devices_by_id[dev_id]
+            parent_if = _find_interface(parent_dev, meta["raw_iface"])
+            is_trunk = 1 if (parent_if and parent_if.is_trunk) else 0
+            total_macs = len(fdb_port_macs.get((dev_id, norm_port), set()))
+            role_rank = _client_parent_role_order.get(parent_dev.role, 3)
+            ranked_ports.append(
+                (total_macs, is_trunk, role_rank, dev_id, norm_port, meta["raw_iface"], meta["vlans"])
+            )
+
+        ranked_ports.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
+        _, _, _, parent_id, _, parent_port_name, observed_vlans = ranked_ports[0]
+        parent_dev = devices_by_id[parent_id]
+        parent_if = _find_interface(parent_dev, parent_port_name)
+
+        ips = mac_ips.get(norm_m, [])
+        primary_ip = _pick_primary_ip(ips)
+        oui_vendor = lookup_oui_vendor(norm_m)
+        arp_vendor = mac_arp_vendor.get(norm_m)
+        if oui_vendor and oui_vendor != "Private MAC":
+            vendor = oui_vendor
+        elif arp_vendor:
+            vendor = arp_vendor
+        elif oui_vendor:
+            vendor = oui_vendor
+        else:
+            vendor = "Unknown Vendor"
+
+        ptr_name = ptr_map.get(primary_ip) if primary_ip != "unknown" else None
+        dhcp_name = mac_dhcp_host.get(norm_m)
+        arp_name = mac_arp_host.get(norm_m)
+
+        if dhcp_name:
+            display_name = dhcp_name
+        elif arp_name:
+            display_name = arp_name
+        elif ptr_name:
+            display_name = ptr_name
+        elif primary_ip != "unknown":
+            display_name = primary_ip
+        elif vendor not in ("Unknown Vendor", "Private MAC"):
+            short_v = vendor.split()[0]
+            display_name = f"{short_v}-{norm_m[-8:].replace(':', '')}"
+        else:
+            display_name = f"client-{norm_m[-8:].replace(':', '')}"
+
+        caps = ["fdb"]
+        if norm_m in mac_has_arp:
+            caps.append("arp")
+        if norm_m in mac_has_dhcp:
+            caps.append("dhcp")
+        elif norm_m in mac_has_arp and site_has_dhcp_leases:
+            caps.append("static_ip")
+        if ptr_name:
+            caps.append("ptr")
+
+        sorted_vlans = sorted(observed_vlans)
+        client_id = f"client-{norm_m.replace(':', '')}"
+        client_iface = InterfaceInfo(
+            name="nic0",
+            description=f"Attached to {parent_dev.hostname} ({parent_port_name})",
+            is_up=True,
+            speed_mbps=parent_if.speed_mbps if parent_if else None,
+            mac_address=norm_m,
+            ip_addresses=ips,
+            access_vlan=sorted_vlans[0] if len(sorted_vlans) == 1 else None,
+            tagged_vlans=sorted_vlans if len(sorted_vlans) > 1 else [],
+            is_trunk=len(sorted_vlans) > 1,
+            parent_bridge=parent_port_name,
+        )
+        client_dev = DeviceFactSheet(
+            id=client_id,
+            hostname=display_name,
+            management_ip=primary_ip,
+            driver_used="fdb_client",
+            role=DeviceRole.CLIENT,
+            status=DeviceStatus.ONLINE,
+            vendor=vendor,
+            model=norm_m,
+            parent_device_id=parent_id,
+            capabilities=caps,
+            interfaces=[client_iface],
+        )
+        devices_by_id[client_id] = client_dev
+        graph.add_node(client_id)
+
+        client_link = TopologyLink(
+            id=f"{parent_id}:{parent_port_name}--{client_id}:nic0",
+            source_id=parent_id,
+            source_interface=parent_port_name,
+            target_id=client_id,
+            target_interface="nic0",
+            link_type=LinkType.CLIENT,
+            speed_mbps=parent_if.speed_mbps if parent_if else None,
+            member_links=1,
+            vlans=sorted_vlans,
+            is_trunk=len(sorted_vlans) > 1,
+            is_up=True,
+            discovery_source="fdb_client",
+        )
+        final_links.append(client_link)
+        graph.add_edge(client_link.source_id, client_link.target_id, key=client_link.id)
+
     # 3b. Assemble HA / MLAG groups (only emit groups with 2+ member devices)
     ha_buckets: dict[str, list[DeviceFactSheet]] = defaultdict(list)
     for dev in devices_by_id.values():
@@ -658,6 +953,8 @@ def build_topology_snapshot(
 
     all_arp_ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     for dev in devices_by_id.values():
+        if dev.role == DeviceRole.CLIENT:
+            continue
         for arp in dev.arp_table:
             try:
                 all_arp_ips.append(ipaddress.ip_address(arp.ip))

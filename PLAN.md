@@ -70,9 +70,9 @@ Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus 
   - [x] Poll Proxmox API token (read-only `PVEAuditor` role) for cluster nodes, physical NICs/bonds, VLAN-aware Linux/OVS bridges, and QEMU VMs / LXC containers
 - [x] **Collapsible / Toggleable Edge Layer in UI:**
   - [x] Toggle to show/hide hypervisors & guests without cluttering the core network view, with Top-Down / Left-to-Right layout switching and spined child packing
-- [ ] **Toggleable Client / End-Device Layer (Future Read-Only Expansion):**
-  - [ ] Correlate switch FDB MAC tables + router ARP/DHCP tables (+ optional OUI vendor & PTR lookups) to discover end-user/IoT clients on access ports
-  - [ ] Render under a separate **Clients** toggle using the same spined child-packing layout under their attached switch/AP port
+- [x] **Toggleable Client / End-Device Layer (Read-Only):**
+  - [x] Correlate switch FDB MAC tables + router ARP/DHCP tables (+ local OUI vendor & optional bounded PTR lookups) to discover end-user/IoT clients on access ports (works with or without DHCP)
+  - [x] Render under a separate **Clients (N)** toggle using the same spined child-packing layout under their attached switch/AP port, with client/switch Inspector views and automatic exclusion from drift & NetBox audits
 
 ---
 

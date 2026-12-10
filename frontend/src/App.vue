@@ -108,6 +108,14 @@ function toggleLayoutDirection() {
           <span>VMs &amp; LXCs ({{ store.guestCount }})</span>
         </label>
         <label
+          v-if="store.clientCount > 0"
+          class="toggle-pill"
+          title="Show or hide discovered end-user and IoT clients on switch access ports"
+        >
+          <input v-model="store.showClients" type="checkbox" />
+          <span>Clients ({{ store.clientCount }})</span>
+        </label>
+        <label
           v-if="store.unnamedEndpointCount > 0"
           class="toggle-pill"
           title="Hide unnamed MAC-only LLDP endpoints (e.g., server NICs)"

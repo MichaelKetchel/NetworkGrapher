@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   AlertTriangle,
   Box,
@@ -7,6 +7,7 @@ import {
   Cpu,
   EyeOff,
   Info,
+  Laptop,
   Layers,
   Link2,
   Monitor,
@@ -21,6 +22,14 @@ import NetBoxAuditPanel from './NetBoxAuditPanel.vue'
 
 const store = useTopologyStore()
 const hideVirtualInterfaces = ref(false)
+const clientSearch = ref('')
+
+watch(
+  () => store.selectedDeviceId,
+  () => {
+    clientSearch.value = ''
+  }
+)
 
 const isVirtualIface = (name: string) =>
   /^(vlan|loopback|lo\d|null|tunnel|vxlan)/i.test(name.trim())
@@ -53,11 +62,77 @@ const selectedDeviceGuests = computed(() => {
   return store.hostedGuestsByDevice[dev.id] ?? []
 })
 
+const selectedDeviceClients = computed(() => {
+  const dev = store.selectedDevice
+  if (!dev) return []
+  return store.attachedClientsByDevice[dev.id] ?? []
+})
+
+const filteredDeviceClients = computed(() => {
+  const list = selectedDeviceClients.value
+  const q = clientSearch.value.trim().toLowerCase()
+  if (!q) return list
+  return list.filter((c) => {
+    const nic = c.interfaces[0]
+    const hay = [
+      c.hostname,
+      c.management_ip,
+      c.vendor,
+      c.model,
+      nic?.parent_bridge ?? '',
+      nic?.access_vlan !== null && nic?.access_vlan !== undefined ? `vlan ${nic.access_vlan}` : '',
+    ]
+      .join(' ')
+      .toLowerCase()
+    return hay.includes(q)
+  })
+})
+
 const selectedDeviceHost = computed(() => {
   const parentId = store.selectedDevice?.parent_device_id
   if (!parentId || !store.snapshot) return null
   return store.snapshot.devices.find((d) => d.id === parentId) ?? null
 })
+
+const isSelectedClient = computed(() => store.selectedDevice?.role === 'client')
+
+function clientMetaSummary(client: {
+  vendor: string
+  model: string
+  interfaces: Array<{ parent_bridge?: string | null; access_vlan: number | null; tagged_vlans: number[] }>
+}): string {
+  const nic = client.interfaces[0]
+  const parts: string[] = []
+  if (nic?.access_vlan !== null && nic?.access_vlan !== undefined) {
+    parts.push(`VLAN ${nic.access_vlan}`)
+  } else if (nic?.tagged_vlans.length) {
+    parts.push(`VLAN ${nic.tagged_vlans.join(', ')}`)
+  }
+  if (client.vendor && client.vendor !== 'Unknown Vendor') {
+    parts.push(client.vendor)
+  }
+  if (client.model) {
+    parts.push(client.model)
+  }
+  return parts.join(' · ')
+}
+
+function formatCapabilityLabel(cap: string): string {
+  switch (cap) {
+    case 'fdb':
+      return 'Switch FDB'
+    case 'arp':
+      return 'ARP'
+    case 'dhcp':
+      return 'DHCP Lease'
+    case 'static_ip':
+      return 'Static / ARP'
+    case 'ptr':
+      return 'DNS PTR'
+    default:
+      return cap
+  }
+}
 
 function guestBadges(guest: { interfaces: Array<{ parent_bridge?: string | null; access_vlan: number | null; tagged_vlans: number[] }> }): string {
   const bridges = Array.from(
@@ -93,7 +168,11 @@ function formatSpeed(mbps: number | null): string {
     <template v-if="store.selectedDevice">
       <div class="inspector-header">
         <div>
-          <div class="eyebrow"><Server :size="12" /> Device</div>
+          <div class="eyebrow">
+            <Laptop v-if="isSelectedClient" :size="12" />
+            <Server v-else :size="12" />
+            {{ isSelectedClient ? 'Client / End Device' : 'Device' }}
+          </div>
           <h2>{{ store.selectedDevice.hostname }}</h2>
         </div>
         <div class="header-actions">
@@ -110,13 +189,46 @@ function formatSpeed(mbps: number | null): string {
         </div>
       </div>
 
-      <div class="section kv-grid">
+      <div v-if="isSelectedClient" class="section kv-grid">
+        <div><span>IP Address</span><strong class="mono">{{ store.selectedDevice.management_ip }}</strong></div>
+        <div><span>MAC Address</span><strong class="mono">{{ store.selectedDevice.model || '—' }}</strong></div>
+        <div><span>Vendor (OUI)</span><strong>{{ store.selectedDevice.vendor }}</strong></div>
+        <div><span>Switch Port</span><strong class="mono">{{ store.selectedDevice.interfaces[0]?.parent_bridge || '—' }}</strong></div>
+        <div>
+          <span>VLAN</span>
+          <strong class="mono">
+            {{
+              store.selectedDevice.interfaces[0]?.access_vlan !== null &&
+              store.selectedDevice.interfaces[0]?.access_vlan !== undefined
+                ? `VLAN ${store.selectedDevice.interfaces[0].access_vlan}`
+                : store.selectedDevice.interfaces[0]?.tagged_vlans.length
+                  ? `VLAN ${store.selectedDevice.interfaces[0].tagged_vlans.join(', ')}`
+                  : '—'
+            }}
+          </strong>
+        </div>
+        <div>
+          <span>Link Speed</span>
+          <strong class="mono">{{ formatSpeed(store.selectedDevice.interfaces[0]?.speed_mbps ?? null) }}</strong>
+        </div>
+      </div>
+
+      <div v-else class="section kv-grid">
         <div><span>Management IP</span><strong class="mono">{{ store.selectedDevice.management_ip }}</strong></div>
         <div><span>Driver</span><strong class="mono">{{ store.selectedDevice.driver_used }}</strong></div>
         <div><span>Vendor</span><strong>{{ store.selectedDevice.vendor }}</strong></div>
         <div><span>Model</span><strong>{{ store.selectedDevice.model }}</strong></div>
         <div><span>OS Version</span><strong>{{ store.selectedDevice.os_version || '—' }}</strong></div>
         <div><span>Serial</span><strong class="mono">{{ store.selectedDevice.serial_number || '—' }}</strong></div>
+      </div>
+
+      <div v-if="isSelectedClient && store.selectedDevice.capabilities.length" class="section">
+        <h3>Discovery Signals</h3>
+        <div class="chip-list">
+          <span v-for="cap in store.selectedDevice.capabilities" :key="cap" class="tag">
+            {{ formatCapabilityLabel(cap) }}
+          </span>
+        </div>
       </div>
 
       <div v-if="store.selectedDevice.ha_group_id" class="section">
@@ -163,7 +275,20 @@ function formatSpeed(mbps: number | null): string {
         </div>
       </div>
 
-      <div v-if="selectedDeviceHost" class="section">
+      <div v-if="selectedDeviceHost && isSelectedClient" class="section">
+        <h3><Network :size="13" /> Connected Switch</h3>
+        <div class="peer-row">
+          <span class="hint">Attached to:</span>
+          <button class="chip" @click="store.selectDevice(selectedDeviceHost.id)">
+            {{ selectedDeviceHost.hostname }}
+          </button>
+          <span v-if="store.selectedDevice.interfaces[0]?.parent_bridge" class="tag mono">
+            {{ store.selectedDevice.interfaces[0].parent_bridge }}
+          </span>
+        </div>
+      </div>
+
+      <div v-else-if="selectedDeviceHost" class="section">
         <h3><Cpu :size="13" /> Virtualization Host</h3>
         <div class="peer-row">
           <span class="hint">Hosted on:</span>
@@ -208,6 +333,46 @@ function formatSpeed(mbps: number | null): string {
         </div>
       </div>
 
+      <div v-if="selectedDeviceClients.length" class="section">
+        <div class="section-head">
+          <h3><Laptop :size="13" /> Attached Clients ({{ selectedDeviceClients.length }})</h3>
+          <span class="hint">{{ store.showClients ? 'Visible on map' : 'Toggle Clients to show' }}</span>
+        </div>
+        <input
+          v-if="selectedDeviceClients.length > 5"
+          v-model="clientSearch"
+          type="search"
+          class="client-search"
+          placeholder="Filter by name, IP, port, MAC, vendor…"
+        />
+        <div class="list-stack client-list-scroll">
+          <button
+            v-for="client in filteredDeviceClients"
+            :key="client.id"
+            class="list-item"
+            @click="store.selectDevice(client.id)"
+          >
+            <div class="list-title">
+              <span class="port-cell">
+                <span class="dot dot-up" />
+                <Laptop :size="12" />
+                <span>{{ client.hostname }}</span>
+              </span>
+              <span v-if="client.interfaces[0]?.parent_bridge" class="tag mono">
+                {{ client.interfaces[0].parent_bridge }}
+              </span>
+            </div>
+            <div class="subtext">
+              <span v-if="client.management_ip && client.management_ip !== 'unknown' && client.management_ip !== client.hostname" class="mono">
+                {{ client.management_ip }} ·
+              </span>
+              <span>{{ clientMetaSummary(client) }}</span>
+            </div>
+          </button>
+          <div v-if="filteredDeviceClients.length === 0" class="subtext">No clients match filter.</div>
+        </div>
+      </div>
+
       <div v-if="store.selectedDevice.error" class="alert alert-error">
         <AlertTriangle :size="14" />
         <span>{{ store.selectedDevice.error }}</span>
@@ -218,7 +383,7 @@ function formatSpeed(mbps: number | null): string {
         <span>{{ w }}</span>
       </div>
 
-      <div class="section">
+      <div v-if="!isSelectedClient" class="section">
         <div class="section-head">
           <h3>Interfaces ({{ filteredInterfaces.length }}/{{ store.selectedDevice.interfaces.length }})</h3>
           <label class="inline-toggle">
@@ -412,6 +577,18 @@ function formatSpeed(mbps: number | null): string {
               </button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div v-if="store.clientCount > 0" class="section">
+        <div class="section-head">
+          <h3><Laptop :size="13" /> End-Device Clients ({{ store.clientCount }})</h3>
+          <button class="chip" @click="store.showClients = !store.showClients">
+            {{ store.showClients ? 'Hide on Canvas' : 'Show on Canvas' }}
+          </button>
+        </div>
+        <div class="subtext">
+          Correlated from switch FDB tables, ARP/DHCP leases, DNS PTR, and OUI vendors.
         </div>
       </div>
 
@@ -854,6 +1031,29 @@ tr:last-child td {
   border: 1px solid #1e293b;
   border-radius: 6px;
   padding: 5px 8px;
+}
+
+.client-search {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+  background: #111827;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 6px 8px;
+  color: #e2e8f0;
+  font-size: 12px;
+}
+
+.client-search:focus {
+  outline: none;
+  border-color: #38bdf8;
+}
+
+.client-list-scroll {
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .mono {
