@@ -98,7 +98,26 @@ const totalPoeWatts = computed(() => {
 
 const isClient = computed(() => props.data.device.role === 'client')
 
+const clientWifi = computed(() => props.data.device.wireless ?? null)
+
 const clientPort = computed(() => props.data.device.interfaces[0]?.parent_bridge ?? '')
+
+const clientRssiClass = computed(() => {
+  const sig = clientWifi.value?.signal_dbm
+  if (sig === null || sig === undefined) return 'pill'
+  if (sig >= -65) return 'pill pill-rssi-good'
+  if (sig >= -75) return 'pill pill-rssi-mid'
+  return 'pill pill-rssi-poor'
+})
+
+const apBandsSummary = computed(() => {
+  const radios = props.data.device.wireless_radios ?? []
+  if (!radios.length) return null
+  const bands = Array.from(
+    new Set(radios.map((r) => (r.band ?? '').replace('GHz', '')).filter(Boolean))
+  )
+  return bands.length ? `${bands.join('/')}G` : `${radios.length} radios`
+})
 
 const clientVlanLabel = computed(() => {
   const nic = props.data.device.interfaces[0]
@@ -179,13 +198,26 @@ const haBadge = computed(() => {
       <div class="mgmt-ip">{{ data.device.management_ip }}</div>
     </div>
 
-    <div v-if="isClient" class="node-footer">
+    <div v-if="isClient && clientWifi" class="node-footer">
+      <span v-if="clientWifi.ssid" class="pill pill-wifi">
+        <Wifi :size="10" /> {{ clientWifi.ssid }}
+      </span>
+      <span v-if="clientWifi.signal_dbm !== null" :class="clientRssiClass">
+        {{ clientWifi.signal_dbm }} dBm
+      </span>
+      <span v-if="clientWifi.band" class="pill mono">{{ clientWifi.band }}</span>
+      <span v-else-if="clientVlanLabel" class="pill pill-vlan">{{ clientVlanLabel }}</span>
+    </div>
+    <div v-else-if="isClient" class="node-footer">
       <span v-if="clientPort" class="pill mono">{{ clientPort }}</span>
       <span v-if="clientVlanLabel" class="pill pill-vlan">{{ clientVlanLabel }}</span>
       <span class="pill pill-client">{{ clientSourceTag }}</span>
     </div>
     <div v-else class="node-footer">
       <span class="pill">{{ upInterfaces }}/{{ data.device.interfaces.length }} up</span>
+      <span v-if="apBandsSummary" class="pill pill-wifi" title="Active Wi-Fi radio bands">
+        <Wifi :size="10" /> {{ apBandsSummary }}
+      </span>
       <span v-if="data.device.vlans.length" class="pill pill-vlan">
         {{ data.device.vlans.length }} VLANs
       </span>
@@ -401,6 +433,30 @@ const haBadge = computed(() => {
   background: rgba(244, 114, 182, 0.14);
   border-color: rgba(244, 114, 182, 0.38);
   color: #f9a8d4;
+}
+
+.pill-wifi {
+  background: rgba(6, 182, 212, 0.14);
+  border-color: rgba(6, 182, 212, 0.38);
+  color: #67e8f9;
+}
+
+.pill-rssi-good {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.38);
+  color: #86efac;
+}
+
+.pill-rssi-mid {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: #fde68a;
+}
+
+.pill-rssi-poor {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.42);
+  color: #fca5a5;
 }
 
 .mono {

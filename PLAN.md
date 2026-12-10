@@ -69,6 +69,9 @@ Additional vendor coverage: **OPNsense** (API), **Brocade/Ruckus ICX** (SSH), **
   - [x] Poll Proxmox API token (read-only `PVEAuditor` role) for cluster nodes, physical NICs/bonds, VLAN-aware Linux/OVS bridges, and QEMU VMs / LXC containers
 - [x] **Collapsible / Toggleable Edge Layer in UI:**
   - [x] Toggle to show/hide hypervisors & guests without cluttering the core network view, with Top-Down / Left-to-Right layout switching and spined child packing
+- [x] **OpenWrt Access Point Driver & Wi-Fi Telemetry (`openwrt`):**
+  - [x] Strictly read-only SSH collector driver (`openwrt_driver.py`) consuming `/usr/libexec/ng-collect.uc` (interfaces, bridge VLANs/FDB, `lldpcli` JSON/JSON0 neighbors, per-radio channel/airtime stats, and MLO-deduplicated per-client SSID, band, Wi-Fi standard, RSSI/SNR, and TX/RX bitrates) + sanitized `uci export` config backups
+  - [x] Authoritative AP client re-parenting with roaming tie-breaking (`inactive_ms`), AP trunk VLAN pruning, and AP radio + Wi-Fi client SSID/RSSI/bitrate UI views
 - [x] **Toggleable Client / End-Device Layer (Read-Only):**
   - [x] Correlate switch FDB MAC tables + router ARP/DHCP tables (+ local OUI vendor & optional bounded PTR lookups) to discover end-user/IoT clients on access ports (works with or without DHCP)
   - [x] Render under a separate **Clients (N)** toggle using the same spined child-packing layout under their attached switch/AP port, with client/switch Inspector views and automatic exclusion from drift & NetBox audits

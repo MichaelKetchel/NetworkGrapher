@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Download, FileCode2, GitCompare, X } from 'lucide-vue-next'
+import { Download, FileCode2, GitCompare, RefreshCw, X } from 'lucide-vue-next'
 import { useTopologyStore } from '../stores/topology'
 
 const store = useTopologyStore()
@@ -95,6 +95,19 @@ function downloadConfig() {
           </div>
 
           <div class="head-actions">
+            <button
+              v-if="store.activeConfigDiff.from_backup.id === store.activeConfigDiff.to_backup.id"
+              class="btn-modal"
+              :disabled="store.unsavedDiffLoadingDeviceId === store.activeConfigDiff.device_id"
+              title="Re-fetch live running and startup/flash config from this device (read-only)"
+              @click="store.openDeviceUnsavedDiff(store.activeConfigDiff.device_id, { refresh: true })"
+            >
+              <RefreshCw
+                :size="12"
+                :class="{ spin: store.unsavedDiffLoadingDeviceId === store.activeConfigDiff.device_id }"
+              />
+              {{ store.unsavedDiffLoadingDeviceId === store.activeConfigDiff.device_id ? 'Refreshing…' : 'Refresh Live' }}
+            </button>
             <label class="inline-check">
               <input v-model="onlyChangedRows" type="checkbox" />
               <span>Only changes</span>
@@ -113,7 +126,11 @@ function downloadConfig() {
 
         <div class="code-scroll">
           <div v-if="store.activeConfigDiff.identical" class="identical-msg">
-            Both backup revisions have identical configuration content (SHA-256 match).
+            {{
+              store.activeConfigDiff.from_backup.id === store.activeConfigDiff.to_backup.id
+                ? 'Startup/flash and running configurations are identical (no unsaved changes).'
+                : 'Both backup revisions have identical configuration content (SHA-256 match).'
+            }}
           </div>
           <pre v-else-if="diffMode === 'unified'" class="unified-pre mono">{{ store.activeConfigDiff.unified_diff }}</pre>
           <table v-else class="diff-table mono">
@@ -345,5 +362,23 @@ h3 {
 
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.btn-modal:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.spin {
+  animation: ng-modal-spin 0.9s linear infinite;
+}
+
+@keyframes ng-modal-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

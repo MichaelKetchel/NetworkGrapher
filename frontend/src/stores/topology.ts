@@ -96,6 +96,7 @@ export const useTopologyStore = defineStore('topology', () => {
   const configBackups = ref<ConfigBackupSummary[]>([])
   const backupsLoading = ref(false)
   const backingUp = ref(false)
+  const unsavedDiffLoadingDeviceId = ref<string | null>(null)
   const activeConfigViewer = ref<ConfigBackupDetail | null>(null)
   const activeConfigDiff = ref<ConfigDiffReport | null>(null)
 
@@ -472,6 +473,34 @@ export const useTopologyStore = defineStore('topology', () => {
     }
   }
 
+  async function openDeviceUnsavedDiff(
+    deviceId: string,
+    options?: { backupId?: number | null; refresh?: boolean }
+  ) {
+    if (!activeSiteId.value) return
+    unsavedDiffLoadingDeviceId.value = deviceId
+    error.value = null
+    try {
+      activeConfigViewer.value = null
+      const diff =
+        options?.backupId && !options?.refresh
+          ? await api.diffBackupUnsaved(activeSiteId.value, options.backupId)
+          : await api.diffDeviceUnsaved(activeSiteId.value, deviceId, Boolean(options?.refresh))
+      activeConfigDiff.value = diff
+      // If a live capture ran (no explicit backupId or refresh), refresh snapshot/backups so warnings stay in sync
+      if (!options?.backupId || options?.refresh) {
+        snapshot.value = await api.getTopology(activeSiteId.value)
+        if (configBackups.value.length > 0) {
+          await loadConfigBackups()
+        }
+      }
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      unsavedDiffLoadingDeviceId.value = null
+    }
+  }
+
   function closeConfigModal() {
     activeConfigViewer.value = null
     activeConfigDiff.value = null
@@ -532,6 +561,7 @@ export const useTopologyStore = defineStore('topology', () => {
     configBackups,
     backupsLoading,
     backingUp,
+    unsavedDiffLoadingDeviceId,
     activeConfigViewer,
     activeConfigDiff,
     openHistoryPanel,
@@ -542,6 +572,7 @@ export const useTopologyStore = defineStore('topology', () => {
     openBackupDetail,
     openBackupDiff,
     openUnsavedDiff,
+    openDeviceUnsavedDiff,
     closeConfigModal,
     highlightedDeviceIds,
     highlightedLinkIds,

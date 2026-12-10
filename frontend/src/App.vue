@@ -200,13 +200,14 @@ function toggleLayoutDirection() {
 }
 
 .topbar {
-  height: 56px;
+  min-height: 56px;
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 0 16px;
+  gap: 8px 14px;
+  padding: 8px 16px;
   background: #0f172a;
   border-bottom: 1px solid #1e293b;
 }
@@ -253,6 +254,7 @@ function toggleLayoutDirection() {
   gap: 8px;
   font-size: 12px;
   color: #94a3b8;
+  white-space: nowrap;
 }
 
 .site-picker select {
@@ -263,6 +265,7 @@ function toggleLayoutDirection() {
   padding: 6px 10px;
   font-size: 13px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .active-filter {
@@ -288,9 +291,9 @@ function toggleLayoutDirection() {
 
 .toolbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
 }
 
 .toggle-pill {

@@ -6,13 +6,16 @@ import {
   Cable,
   Cpu,
   EyeOff,
+  GitCompare,
   Info,
   Laptop,
   Layers,
   Link2,
   Monitor,
   Network,
+  RefreshCw,
   Server,
+  Wifi,
   X,
   Zap,
 } from 'lucide-vue-next'
@@ -82,6 +85,9 @@ const filteredDeviceClients = computed(() => {
       c.vendor,
       c.model,
       nic?.parent_bridge ?? '',
+      c.wireless?.ssid ?? '',
+      c.wireless?.band ?? '',
+      c.wireless?.wifi_standard ?? '',
       nic?.access_vlan !== null && nic?.access_vlan !== undefined ? `vlan ${nic.access_vlan}` : '',
     ]
       .join(' ')
@@ -123,6 +129,10 @@ function formatCapabilityLabel(cap: string): string {
   switch (cap) {
     case 'fdb':
       return 'Switch FDB'
+    case 'wifi':
+      return 'OpenWrt Wi-Fi'
+    case 'mlo':
+      return 'Wi-Fi 7 MLO'
     case 'arp':
       return 'ARP'
     case 'dhcp':
@@ -134,6 +144,26 @@ function formatCapabilityLabel(cap: string): string {
     default:
       return cap
   }
+}
+
+function rssiClass(sig: number | null | undefined): string {
+  if (sig === null || sig === undefined) return ''
+  if (sig >= -65) return 'text-ok'
+  if (sig >= -75) return 'text-warn'
+  return 'text-bad'
+}
+
+function formatDuration(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined) return '—'
+  if (sec >= 86400) return `${Math.floor(sec / 86400)}d ${Math.floor((sec % 86400) / 3600)}h`
+  if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`
+  if (sec >= 60) return `${Math.floor(sec / 60)}m ${sec % 60}s`
+  return `${sec}s`
+}
+
+function formatBitrate(mbps: number | null | undefined): string {
+  if (!mbps) return '—'
+  return mbps >= 1000 ? `${(mbps / 1000).toFixed(2)} Gbps` : `${Math.round(mbps)} Mbps`
 }
 
 function guestBadges(guest: { interfaces: Array<{ parent_bridge?: string | null; access_vlan: number | null; tagged_vlans: number[] }> }): string {
@@ -276,6 +306,44 @@ const observedHostsByPort = computed<Record<string, ObservedPortHost[]>>(() => {
 function togglePortExpand(portName: string) {
   expandedPortName.value = expandedPortName.value === portName ? null : portName
 }
+
+function isUnsavedConfigWarning(warning: string): boolean {
+  return /unsaved\s+(?:running\s+)?config/i.test(warning)
+}
+
+function extractBackupIdFromWarning(warning: string): number | null {
+  const m = warning.match(/\(backup\s+#(\d+)\)/i)
+  return m ? Number(m[1]) : null
+}
+
+function resolveSiteWarningUnsavedDevice(
+  warning: string
+): { deviceId: string; hostname: string; backupId: number | null } | null {
+  if (!isUnsavedConfigWarning(warning) || !store.snapshot) return null
+  const m = warning.match(/^Unsaved config on (.+?)\s+[—-]/i)
+  const hostHint = m?.[1]?.trim()
+  const devices = store.snapshot.devices
+  let dev = hostHint
+    ? devices.find((d) => d.hostname === hostHint) ??
+      devices.find((d) => d.hostname.toLowerCase() === hostHint.toLowerCase())
+    : undefined
+  if (!dev) {
+    dev = devices.find(
+      (d) => d.has_unsaved_config === true && warning.toLowerCase().includes(d.hostname.toLowerCase())
+    )
+  }
+  if (!dev) return null
+  return {
+    deviceId: dev.id,
+    hostname: dev.hostname,
+    backupId: extractBackupIdFromWarning(warning),
+  }
+}
+
+function openUnsavedDiffForDevice(deviceId: string, warningText: string) {
+  const backupId = extractBackupIdFromWarning(warningText)
+  void store.openDeviceUnsavedDiff(deviceId, { backupId })
+}
 </script>
 
 <template>
@@ -309,7 +377,10 @@ function togglePortExpand(portName: string) {
         <div><span>IP Address</span><strong class="mono">{{ store.selectedDevice.management_ip }}</strong></div>
         <div><span>MAC Address</span><strong class="mono">{{ store.selectedDevice.model || '—' }}</strong></div>
         <div><span>Vendor (OUI)</span><strong>{{ store.selectedDevice.vendor }}</strong></div>
-        <div><span>Switch Port</span><strong class="mono">{{ store.selectedDevice.interfaces[0]?.parent_bridge || '—' }}</strong></div>
+        <div>
+          <span>{{ store.selectedDevice.wireless ? 'SSID' : 'Switch Port' }}</span>
+          <strong class="mono">{{ store.selectedDevice.wireless?.ssid || store.selectedDevice.interfaces[0]?.parent_bridge || '—' }}</strong>
+        </div>
         <div>
           <span>VLAN</span>
           <strong class="mono">
@@ -329,7 +400,48 @@ function togglePortExpand(portName: string) {
         </div>
       </div>
 
-      <div v-else class="section kv-grid">
+      <div v-if="isSelectedClient && store.selectedDevice.wireless" class="section">
+        <h3><Wifi :size="13" /> Wireless Connection</h3>
+        <div class="kv-grid">
+          <div><span>SSID</span><strong>{{ store.selectedDevice.wireless.ssid || '—' }}</strong></div>
+          <div>
+            <span>Band / Channel</span>
+            <strong class="mono">
+              {{ store.selectedDevice.wireless.band || '—' }}
+              <template v-if="store.selectedDevice.wireless.channel"> · ch{{ store.selectedDevice.wireless.channel }}</template>
+            </strong>
+          </div>
+          <div>
+            <span>Signal / Noise</span>
+            <strong class="mono" :class="rssiClass(store.selectedDevice.wireless.signal_dbm)">
+              {{ store.selectedDevice.wireless.signal_dbm !== null ? `${store.selectedDevice.wireless.signal_dbm} dBm` : '—' }}
+              <template v-if="store.selectedDevice.wireless.noise_dbm !== null"> / {{ store.selectedDevice.wireless.noise_dbm }} dBm</template>
+            </strong>
+          </div>
+          <div>
+            <span>SNR / Standard</span>
+            <strong class="mono">
+              {{ store.selectedDevice.wireless.snr_db !== null ? `${store.selectedDevice.wireless.snr_db} dB` : '—' }}
+              <template v-if="store.selectedDevice.wireless.wifi_standard"> · {{ store.selectedDevice.wireless.wifi_standard }}</template>
+            </strong>
+          </div>
+          <div>
+            <span>TX / RX Rate</span>
+            <strong class="mono">
+              ↑{{ formatBitrate(store.selectedDevice.wireless.tx_bitrate_mbps) }} · ↓{{ formatBitrate(store.selectedDevice.wireless.rx_bitrate_mbps) }}
+            </strong>
+          </div>
+          <div>
+            <span>Connected / Idle</span>
+            <strong class="mono">
+              {{ formatDuration(store.selectedDevice.wireless.connected_seconds) }}
+              <template v-if="store.selectedDevice.wireless.inactive_ms !== null"> · {{ store.selectedDevice.wireless.inactive_ms }}ms</template>
+            </strong>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="!isSelectedClient" class="section kv-grid">
         <div><span>Management IP</span><strong class="mono">{{ store.selectedDevice.management_ip }}</strong></div>
         <div><span>Driver</span><strong class="mono">{{ store.selectedDevice.driver_used }}</strong></div>
         <div><span>Vendor</span><strong>{{ store.selectedDevice.vendor }}</strong></div>
@@ -392,7 +504,11 @@ function togglePortExpand(portName: string) {
       </div>
 
       <div v-if="selectedDeviceHost && isSelectedClient" class="section">
-        <h3><Network :size="13" /> Connected Switch</h3>
+        <h3>
+          <Wifi v-if="selectedDeviceHost.role === 'ap'" :size="13" />
+          <Network v-else :size="13" />
+          {{ selectedDeviceHost.role === 'ap' ? 'Connected Access Point' : 'Connected Switch' }}
+        </h3>
         <div class="peer-row">
           <span class="hint">Attached to:</span>
           <button class="chip" @click="store.selectDevice(selectedDeviceHost.id)">
@@ -449,6 +565,31 @@ function togglePortExpand(portName: string) {
         </div>
       </div>
 
+      <div v-if="store.selectedDevice.wireless_radios?.length" class="section">
+        <h3><Wifi :size="13" /> Radios &amp; SSIDs ({{ store.selectedDevice.wireless_radios.length }})</h3>
+        <div class="list-stack">
+          <div v-for="radio in store.selectedDevice.wireless_radios" :key="radio.name" class="radio-card">
+            <div class="list-title">
+              <span class="port-cell">
+                <span class="dot" :class="radio.up ? 'dot-up' : 'dot-down'" />
+                <span>{{ radio.band || radio.name }}</span>
+                <span v-if="radio.channel" class="mono subtext">ch{{ radio.channel }}</span>
+                <span v-if="radio.htmode" class="mono subtext">{{ radio.htmode }}</span>
+              </span>
+              <span class="tag mono">{{ radio.client_count }} clients</span>
+            </div>
+            <div class="subtext mono">
+              <span v-if="radio.tx_power_dbm !== null">{{ radio.tx_power_dbm }} dBm</span>
+              <span v-if="radio.noise_dbm !== null"> · noise {{ radio.noise_dbm }} dBm</span>
+              <span v-if="radio.channel_utilization_pct !== null"> · airtime {{ radio.channel_utilization_pct }}%</span>
+            </div>
+            <div v-if="radio.ssids.length" class="subtext">
+              SSIDs: {{ radio.ssids.join(', ') }}
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div v-if="selectedDeviceClients.length" class="section">
         <div class="section-head">
           <h3><Laptop :size="13" /> Attached Clients ({{ selectedDeviceClients.length }})</h3>
@@ -471,14 +612,21 @@ function togglePortExpand(portName: string) {
             <div class="list-title">
               <span class="port-cell">
                 <span class="dot dot-up" />
-                <Laptop :size="12" />
+                <Wifi v-if="client.wireless" :size="12" />
+                <Laptop v-else :size="12" />
                 <span>{{ client.hostname }}</span>
               </span>
-              <span v-if="client.interfaces[0]?.parent_bridge" class="tag mono">
+              <span v-if="client.wireless?.signal_dbm !== null && client.wireless?.signal_dbm !== undefined" class="tag mono" :class="rssiClass(client.wireless.signal_dbm)">
+                {{ client.wireless.signal_dbm }} dBm
+              </span>
+              <span v-else-if="client.interfaces[0]?.parent_bridge" class="tag mono">
                 {{ client.interfaces[0].parent_bridge }}
               </span>
             </div>
             <div class="subtext">
+              <span v-if="client.wireless?.ssid" class="mono">
+                {{ client.wireless.ssid }}<template v-if="client.wireless.band"> ({{ client.wireless.band }})</template> ·
+              </span>
               <span v-if="client.management_ip && client.management_ip !== 'unknown' && client.management_ip !== client.hostname" class="mono">
                 {{ client.management_ip }} ·
               </span>
@@ -495,8 +643,31 @@ function togglePortExpand(portName: string) {
       </div>
 
       <div v-for="(w, i) in store.selectedDevice.warnings" :key="i" class="alert alert-warn">
-        <AlertTriangle :size="14" />
-        <span>{{ w }}</span>
+        <AlertTriangle :size="14" class="alert-icon" />
+        <div class="alert-body">
+          <span>{{ w }}</span>
+          <div v-if="isUnsavedConfigWarning(w)" class="alert-actions">
+            <button
+              type="button"
+              class="alert-action-btn"
+              :disabled="store.unsavedDiffLoadingDeviceId === store.selectedDevice.id"
+              title="Compare saved startup/flash config against live running config"
+              @click="openUnsavedDiffForDevice(store.selectedDevice.id, w)"
+            >
+              <RefreshCw
+                v-if="store.unsavedDiffLoadingDeviceId === store.selectedDevice.id"
+                :size="11"
+                class="spin"
+              />
+              <GitCompare v-else :size="11" />
+              {{
+                store.unsavedDiffLoadingDeviceId === store.selectedDevice.id
+                  ? 'Loading diff…'
+                  : 'Diff Running vs Flash'
+              }}
+            </button>
+          </div>
+        </div>
       </div>
 
       <div v-if="!isSelectedClient" class="section">
@@ -728,8 +899,42 @@ function togglePortExpand(portName: string) {
 
       <div v-if="store.snapshot.warnings.length" class="section">
         <h3><AlertTriangle :size="13" /> Warnings ({{ store.snapshot.warnings.length }})</h3>
-        <div v-for="(w, i) in store.snapshot.warnings" :key="i" class="alert alert-warn">
-          <span>{{ w }}</span>
+        <div class="list-stack">
+          <div v-for="(w, i) in store.snapshot.warnings" :key="i" class="alert alert-warn">
+            <AlertTriangle :size="14" class="alert-icon" />
+            <div class="alert-body">
+              <span>{{ w }}</span>
+              <div v-if="resolveSiteWarningUnsavedDevice(w)" class="alert-actions">
+                <button
+                  type="button"
+                  class="alert-action-btn"
+                  :disabled="store.unsavedDiffLoadingDeviceId === resolveSiteWarningUnsavedDevice(w)!.deviceId"
+                  title="Compare saved startup/flash config against live running config"
+                  @click="openUnsavedDiffForDevice(resolveSiteWarningUnsavedDevice(w)!.deviceId, w)"
+                >
+                  <RefreshCw
+                    v-if="store.unsavedDiffLoadingDeviceId === resolveSiteWarningUnsavedDevice(w)!.deviceId"
+                    :size="11"
+                    class="spin"
+                  />
+                  <GitCompare v-else :size="11" />
+                  {{
+                    store.unsavedDiffLoadingDeviceId === resolveSiteWarningUnsavedDevice(w)!.deviceId
+                      ? 'Loading diff…'
+                      : 'Diff Running vs Flash'
+                  }}
+                </button>
+                <button
+                  type="button"
+                  class="alert-action-btn alert-action-subtle"
+                  title="Inspect this device"
+                  @click="store.selectDevice(resolveSiteWarningUnsavedDevice(w)!.deviceId)"
+                >
+                  Inspect
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -984,6 +1189,70 @@ h3 {
   color: #fca5a5;
 }
 
+.alert-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.alert-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  color: #fef3c7;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.alert-action-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: rgba(251, 191, 36, 0.75);
+}
+
+.alert-action-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.alert-action-subtle {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+}
+
+.alert-action-subtle:hover:not(:disabled) {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(148, 163, 184, 0.6);
+  color: #f8fafc;
+}
+
+.spin {
+  animation: ng-spin 0.9s linear infinite;
+}
+
+@keyframes ng-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .table-wrap {
   border: 1px solid #1e293b;
   border-radius: 8px;
@@ -1018,6 +1287,13 @@ tr:last-child td {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.port-cell > span:not(.dot) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dot {
@@ -1105,6 +1381,8 @@ tr:last-child td {
   color: #93c5fd;
   padding: 1px 6px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chip-list {
@@ -1199,6 +1477,17 @@ tr:last-child td {
   color: #fde68a !important;
 }
 
+.text-bad {
+  color: #fca5a5 !important;
+}
+
+.radio-card {
+  background: #111827;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
 .route-row {
   width: 100%;
   display: flex;
@@ -1230,7 +1519,10 @@ tr:last-child td {
 .client-list-scroll {
   max-height: 280px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: #334155 #0f172a;
 }
 
 .telemetry-row {

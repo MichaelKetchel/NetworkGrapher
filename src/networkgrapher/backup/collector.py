@@ -14,7 +14,11 @@ from netmiko import ConnectHandler
 
 from networkgrapher.config import settings
 from networkgrapher.drivers.proxmox_driver import _build_auth_header, _pve_get, _pve_safe_get, _slug
-from networkgrapher.models.history import ConfigBackupRunResult, ConfigBackupSummary
+from networkgrapher.models.history import (
+    ConfigBackupDetail,
+    ConfigBackupRunResult,
+    ConfigBackupSummary,
+)
 from networkgrapher.models.site import DeviceTarget, SiteConfig
 from networkgrapher.storage.store import TopologyStore
 
@@ -471,6 +475,81 @@ def _backup_demo(target: DeviceTarget) -> RawConfigCapture:
     )
 
 
+def _sanitize_openwrt_uci(text: str) -> str:
+    """Redact Wi-Fi PSKs, RADIUS secrets, and passwords from read-only `uci export` output."""
+    redacted_lines: list[str] = []
+    for line in text.splitlines():
+        if re.match(r"^\s*option\s+(?:key|auth_secret|password|secret|acct_secret)\s+", line, re.IGNORECASE):
+            prefix = re.match(r"^(\s*option\s+\S+)\s+", line, re.IGNORECASE)
+            redacted_lines.append(f"{prefix.group(1)} '<redacted>'" if prefix else "\toption secret '<redacted>'")
+        else:
+            redacted_lines.append(line)
+    return "\n".join(redacted_lines).strip() + "\n"
+
+
+def _backup_openwrt_sync(target: DeviceTarget) -> RawConfigCapture:
+    """Capture sanitized read-only UCI network/wireless/lldpd config from an OpenWrt AP."""
+    import os
+    import paramiko
+
+    port = int(target.optional_args.get("port", 22))
+    ssh_key_path = target.optional_args.get("ssh_key_path")
+    timeout = settings.device_timeout_seconds
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    kwargs: dict[str, Any] = {
+        "hostname": target.host,
+        "port": port,
+        "username": target.username or "root",
+        "timeout": timeout,
+        "banner_timeout": timeout,
+        "auth_timeout": timeout,
+        "allow_agent": False,
+        "look_for_keys": False,
+    }
+    if ssh_key_path:
+        kwargs["key_filename"] = os.path.expanduser(str(ssh_key_path))
+        if target.password:
+            kwargs["passphrase"] = target.password
+    elif target.password:
+        kwargs["password"] = target.password
+    else:
+        kwargs["allow_agent"] = True
+        kwargs["look_for_keys"] = True
+
+    cmd = "uci export system; uci export network; uci export wireless; uci export lldpd"
+    try:
+        client.connect(**kwargs)
+        _, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+        raw_out = stdout.read().decode("utf-8", errors="replace").strip()
+        raw_err = stderr.read().decode("utf-8", errors="replace").strip()
+        exit_code = stdout.channel.recv_exit_status()
+    finally:
+        client.close()
+
+    if exit_code != 0 or not raw_out:
+        raise RuntimeError(raw_err or f"OpenWrt UCI export failed (exit {exit_code})")
+
+    # Forced-command read-only SSH keys return collector JSON instead of UCI; store sanitized snapshot cleanly
+    if raw_out.lstrip().startswith("{"):
+        return RawConfigCapture(
+            device_id=target.id,
+            hostname=target.hostname,
+            driver_used="openwrt:collector_ro",
+            config_text=raw_out + "\n",
+            fmt="json",
+        )
+
+    return RawConfigCapture(
+        device_id=target.id,
+        hostname=target.hostname,
+        driver_used="openwrt:uci_ro",
+        config_text=_sanitize_openwrt_uci(raw_out),
+        fmt="text",
+    )
+
+
 async def _backup_target(target: DeviceTarget, sem: asyncio.Semaphore) -> list[RawConfigCapture]:
     async with sem:
         try:
@@ -515,6 +594,8 @@ async def _backup_target(target: DeviceTarget, sem: asyncio.Semaphore) -> list[R
                     return [await _backup_opnsense(target)]
                 case "proxmox":
                     return await _backup_proxmox(target)
+                case "openwrt":
+                    return [await asyncio.to_thread(_backup_openwrt_sync, target)]
                 case "demo":
                     return [_backup_demo(target)]
                 case "snmp" | "sonicwall":
@@ -595,3 +676,45 @@ async def run_site_config_backups(site: SiteConfig, store: TopologyStore) -> Con
         failed=failed,
         backups=saved,
     )
+
+
+async def backup_device_config(
+    site: SiteConfig,
+    device_id: str,
+    store: TopologyStore,
+) -> ConfigBackupDetail | None:
+    """Capture a strictly read-only running + startup config snapshot for a single device."""
+    target = next(
+        (t for t in site.devices if t.id == device_id),
+        None,
+    )
+    if target is None:
+        target = next(
+            (t for t in site.devices if t.hostname.lower() == device_id.lower()),
+            None,
+        )
+    if target is None:
+        return None
+
+    sem = asyncio.Semaphore(1)
+    captures = await _backup_target(target, sem)
+    if not captures:
+        return None
+
+    chosen: ConfigBackupDetail | None = None
+    for cap in captures:
+        summary = store.save_config_backup(
+            site_id=site.id,
+            device_id=cap.device_id,
+            hostname=cap.hostname,
+            driver_used=cap.driver_used,
+            config_text=cap.config_text,
+            startup_config_text=cap.startup_config_text,
+            has_unsaved_changes=cap.has_unsaved_changes,
+            fmt=cap.fmt,
+            error=cap.error,
+        )
+        detail = store.get_config_backup(site.id, summary.id)
+        if detail is not None and (chosen is None or cap.device_id == device_id):
+            chosen = detail
+    return chosen

@@ -372,6 +372,7 @@ async function rebuildGraph(forceAutoLayout = false, persistLayout = true) {
         selected: store.selectedLinkId === link.id,
         highlighted,
         focused,
+        edgeHovered: hoveredEdgeId.value === link.id,
         dimmed,
         routingMode: store.edgeRoutingMode,
         staggerOffset,

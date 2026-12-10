@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+from dotenv import dotenv_values
 from pydantic import BaseModel, Field
 
 from networkgrapher.models.topology import DeviceRole
@@ -24,18 +25,20 @@ DriverType = Literal[
     "tplink_ssh",
     "trendnet_ssh",
     "proxmox",
+    "openwrt",
     "demo",
 ]
 
 
-def _expand_env(value: Any) -> Any:
-    """Recursively expand `${VAR}` placeholders using environment variables."""
+def _expand_env(value: Any, env_map: dict[str, str] | None = None) -> Any:
+    """Recursively expand `${VAR}` placeholders using environment variables (with live `.env` fallback)."""
+    lookup = env_map if env_map is not None else os.environ
     if isinstance(value, str):
-        return _ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), value)
+        return _ENV_PATTERN.sub(lambda m: lookup.get(m.group(1), ""), value)
     if isinstance(value, list):
-        return [_expand_env(item) for item in value]
+        return [_expand_env(item, lookup) for item in value]
     if isinstance(value, dict):
-        return {k: _expand_env(v) for k, v in value.items()}
+        return {k: _expand_env(v, lookup) for k, v in value.items()}
     return value
 
 
@@ -106,9 +109,17 @@ def list_site_files(sites_dir: Path) -> list[Path]:
 
 
 def load_site(path: Path) -> SiteConfig:
-    """Load and validate a site YAML file with `${ENV_VAR}` substitution."""
+    """Load and validate a site YAML file with `${ENV_VAR}` substitution (re-reads `.env` live)."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    expanded = _expand_env(raw)
+    env_map: dict[str, str] = {}
+    dotenv_path = path.resolve().parent.parent / ".env"
+    if dotenv_path.is_file():
+        for k, v in dotenv_values(dotenv_path).items():
+            if k and v is not None:
+                env_map[k] = v
+    # Process environment variables always take precedence over `.env`
+    env_map.update(os.environ)
+    expanded = _expand_env(raw, env_map)
     return SiteConfig.model_validate(expanded)
 
 

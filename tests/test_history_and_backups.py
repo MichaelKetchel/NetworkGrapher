@@ -413,3 +413,85 @@ async def test_scheduler_site_selection_and_backup_directory_export(tmp_path: Pa
     # Second export with identical configs writes 0 files (idempotent)
     written_second = export_backups_to_dir("demo", store, run_res.backups, export_dir)
     assert written_second == 0
+
+
+@pytest.mark.asyncio
+async def test_device_unsaved_diff_endpoint_uses_cached_backup_and_fetches_on_demand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import importlib
+
+    api_module = importlib.import_module("networkgrapher.api.app")
+    from networkgrapher.backup.collector import RawConfigCapture
+    from networkgrapher.discovery.stitcher import build_topology_snapshot
+    from networkgrapher.models.site import DeviceTarget, SiteConfig
+
+    temp_store = TopologyStore(tmp_path / "device_unsaved_diff.db")
+    site = SiteConfig(
+        id="lab",
+        name="Lab",
+        devices=[
+            DeviceTarget(
+                id="sw-1",
+                hostname="sw-1",
+                host="198.51.100.10",
+                driver="ruckus_icx",
+                role=DeviceRole.CORE_SWITCH,
+            )
+        ],
+    )
+    monkeypatch.setattr(api_module, "store", temp_store)
+    monkeypatch.setattr(api_module, "_get_site_or_404", lambda site_id: site)
+
+    # Discovery flagged unsaved config on sw-1 before any config backup exists
+    snap = build_topology_snapshot(
+        site,
+        [
+            DeviceFactSheet(
+                id="sw-1",
+                hostname="sw-1",
+                management_ip="198.51.100.10",
+                driver_used="ruckus_icx:ssh",
+                role=DeviceRole.CORE_SWITCH,
+                has_unsaved_config=True,
+            )
+        ],
+    )
+    temp_store.save_snapshot(snap)
+
+    fetch_calls = 0
+
+    async def fake_backup_target(target, sem):
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return [
+            RawConfigCapture(
+                device_id=target.id,
+                hostname=target.hostname,
+                driver_used="ruckus_icx:backup_ro",
+                config_text="ver 08.0.95\nvlan 10\nvlan 20\nend\n",
+                startup_config_text="ver 08.0.95\nvlan 10\nend\n",
+                has_unsaved_changes=True,
+            )
+        ]
+
+    from networkgrapher.backup import collector as backup_collector
+
+    monkeypatch.setattr(backup_collector, "_backup_target", fake_backup_target)
+
+    # First call fetches live on demand and caches the backup
+    diff1 = await api_module.diff_device_unsaved("lab", "sw-1")
+    assert fetch_calls == 1
+    assert not diff1.identical
+    assert diff1.added_lines == 1
+    assert "+vlan 20" in diff1.unified_diff
+
+    # Second call (refresh=False) serves directly from the cached unsaved backup without re-polling
+    diff2 = await api_module.diff_device_unsaved("lab", "sw-1")
+    assert fetch_calls == 1
+    assert diff2.unified_diff == diff1.unified_diff
+
+    # Explicit refresh=True re-polls live
+    diff3 = await api_module.diff_device_unsaved("lab", "sw-1", refresh=True)
+    assert fetch_calls == 2
+    assert diff3.added_lines == 1

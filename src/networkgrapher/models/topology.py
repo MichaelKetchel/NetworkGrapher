@@ -124,6 +124,42 @@ class RouteEntry(BaseModel):
     protocol: str = ""
 
 
+class WirelessRadioInfo(BaseModel):
+    """Per-radio RF configuration and health telemetry reported by an Access Point."""
+
+    name: str
+    up: bool = True
+    band: str | None = None  # e.g. "2.4GHz", "5GHz", "6GHz"
+    channel: int | None = None
+    htmode: str | None = None  # e.g. "EHT20", "EHT80", "EHT160"
+    tx_power_dbm: int | None = None
+    noise_dbm: int | None = None
+    channel_utilization_pct: float | None = None
+    ssids: list[str] = Field(default_factory=list)
+    client_count: int = 0
+
+
+class WirelessClientInfo(BaseModel):
+    """Per-client Wi-Fi association & RF link metrics reported by an Access Point."""
+
+    mac: str
+    ssid: str = ""
+    bssid: str | None = None
+    interface: str = ""
+    vlan_id: int | None = None
+    band: str | None = None  # e.g. "5GHz", "6GHz", "5+6GHz (MLO)"
+    channel: int | None = None
+    wifi_standard: str | None = None  # e.g. "Wi-Fi 7", "Wi-Fi 6", "Wi-Fi 5", "Wi-Fi 4"
+    signal_dbm: int | None = None
+    noise_dbm: int | None = None
+    snr_db: int | None = None
+    tx_bitrate_mbps: float | None = None
+    rx_bitrate_mbps: float | None = None
+    inactive_ms: int | None = None
+    connected_seconds: int | None = None
+    is_mlo: bool = False
+
+
 class DeviceFactSheet(BaseModel):
     """Normalized read-only discovery output for a single device."""
 
@@ -154,6 +190,9 @@ class DeviceFactSheet(BaseModel):
     dhcp_leases: list[DhcpLease] = Field(default_factory=list)
     mac_table: list[MacEntry] = Field(default_factory=list)
     routes: list[RouteEntry] = Field(default_factory=list)
+    wireless_radios: list[WirelessRadioInfo] = Field(default_factory=list)
+    wireless_clients: list[WirelessClientInfo] = Field(default_factory=list)
+    wireless: WirelessClientInfo | None = None
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
     collected_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

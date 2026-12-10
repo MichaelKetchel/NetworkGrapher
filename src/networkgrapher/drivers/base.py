@@ -28,6 +28,7 @@ def get_driver(target: DeviceTarget) -> DiscoveryDriver:
     from networkgrapher.drivers.arista_ssh_driver import AristaSshDriver
     from networkgrapher.drivers.demo_driver import DemoDriver
     from networkgrapher.drivers.napalm_driver import NapalmDriver
+    from networkgrapher.drivers.openwrt_driver import OpenWrtDriver
     from networkgrapher.drivers.opnsense_driver import OpnsenseDriver
     from networkgrapher.drivers.proxmox_driver import ProxmoxDriver
     from networkgrapher.drivers.ruckus_icx_driver import RuckusIcxDriver
@@ -55,6 +56,8 @@ def get_driver(target: DeviceTarget) -> DiscoveryDriver:
             return TrendnetSshDriver()
         case "proxmox":
             return ProxmoxDriver()
+        case "openwrt":
+            return OpenWrtDriver()
         case "demo":
             return DemoDriver()
         case _:

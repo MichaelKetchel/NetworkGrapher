@@ -27,6 +27,7 @@ from networkgrapher.models.topology import (
     TopologyLink,
     TopologySnapshot,
     VlanSummary,
+    WirelessClientInfo,
 )
 
 
@@ -318,8 +319,8 @@ def build_topology_snapshot(
                 and dst_obj.access_vlan is None
                 and bool(dst_obj.ip_addresses)
             )
-            src_is_hypervisor = bool(src_dev and src_dev.role == DeviceRole.HYPERVISOR)
-            dst_is_hypervisor = bool(dst_dev and dst_dev.role == DeviceRole.HYPERVISOR)
+            src_is_edge_host = bool(src_dev and src_dev.role in (DeviceRole.HYPERVISOR, DeviceRole.AP))
+            dst_is_edge_host = bool(dst_dev and dst_dev.role in (DeviceRole.HYPERVISOR, DeviceRole.AP))
 
             for vid in sorted(src_only_raw):
                 # Untagged native VLAN 1 on a switch trunk connecting to a router/firewall/hypervisor
@@ -327,9 +328,9 @@ def build_topology_snapshot(
                 if vid == 1 and src_obj and src_obj.access_vlan == 1 and dst_is_l3_untagged:
                     continue
                 # If source allows ALL VLANs and destination doesn't even define this VLAN,
-                # or if source is a switch offering extra VLANs to a hypervisor that currently has
-                # no guests tagged with them, treat as normal pruning rather than an error.
-                if (src_all and vid not in dst_defined) or (dst_is_hypervisor and not src_is_hypervisor):
+                # or if source is a switch offering extra VLANs to a hypervisor/AP that currently has
+                # no guests/SSIDs tagged with them, treat as normal pruning rather than an error.
+                if (src_all and vid not in dst_defined) or (dst_is_edge_host and not src_is_edge_host):
                     pruned.add(vid)
                 else:
                     source_only.append(vid)
@@ -337,7 +338,7 @@ def build_topology_snapshot(
             for vid in sorted(dst_only_raw):
                 if vid == 1 and dst_obj and dst_obj.access_vlan == 1 and src_is_l3_untagged:
                     continue
-                if (dst_all and vid not in src_defined) or (src_is_hypervisor and not dst_is_hypervisor):
+                if (dst_all and vid not in src_defined) or (src_is_edge_host and not dst_is_edge_host):
                     pruned.add(vid)
                 else:
                     target_only.append(vid)
@@ -777,23 +778,76 @@ def build_topology_snapshot(
 
     site_has_dhcp_leases = bool(mac_has_dhcp)
 
-    for norm_m in sorted(client_obs.keys()):
-        obs_by_port = client_obs[norm_m]
-        ranked_ports: list[tuple[int, int, int, str, str, str, set[int]]] = []
-        for (dev_id, norm_port), meta in obs_by_port.items():
-            parent_dev = devices_by_id[dev_id]
-            parent_if = _find_interface(parent_dev, meta["raw_iface"])
-            is_trunk = 1 if (parent_if and parent_if.is_trunk) else 0
-            total_macs = len(fdb_port_macs.get((dev_id, norm_port), set()))
-            role_rank = _client_parent_role_order.get(parent_dev.role, 3)
-            ranked_ports.append(
-                (total_macs, is_trunk, role_rank, dev_id, norm_port, meta["raw_iface"], meta["vlans"])
-            )
+    # Index authoritative wireless client associations reported by managed APs.
+    # If a roaming client briefly appears on two APs, pick the AP with the smallest inactive_ms.
+    wireless_by_mac: dict[str, tuple[str, WirelessClientInfo]] = {}
+    for dev in collected_devices:
+        if dev.status == DeviceStatus.DISCOVERED_NEIGHBOR or not dev.wireless_clients:
+            continue
+        for wc in dev.wireless_clients:
+            norm_m = normalize_mac(wc.mac)
+            if not norm_m or not is_unicast_client_mac(norm_m) or norm_m in known_device_macs:
+                continue
+            existing = wireless_by_mac.get(norm_m)
+            if existing is None:
+                wireless_by_mac[norm_m] = (dev.id, wc)
+            else:
+                _, prev_wc = existing
+                cur_inact = wc.inactive_ms if wc.inactive_ms is not None else 10**9
+                prev_inact = prev_wc.inactive_ms if prev_wc.inactive_ms is not None else 10**9
+                cur_sig = wc.signal_dbm if wc.signal_dbm is not None else -999
+                prev_sig = prev_wc.signal_dbm if prev_wc.signal_dbm is not None else -999
+                if (cur_inact, -cur_sig) < (prev_inact, -prev_sig):
+                    wireless_by_mac[norm_m] = (dev.id, wc)
 
-        ranked_ports.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
-        _, _, _, parent_id, _, parent_port_name, observed_vlans = ranked_ports[0]
-        parent_dev = devices_by_id[parent_id]
-        parent_if = _find_interface(parent_dev, parent_port_name)
+    all_client_macs = sorted(set(client_obs.keys()) | set(wireless_by_mac.keys()))
+
+    for norm_m in all_client_macs:
+        wireless_hit = wireless_by_mac.get(norm_m)
+        if wireless_hit is not None:
+            parent_id, wc = wireless_hit
+            parent_dev = devices_by_id[parent_id]
+            parent_if = _find_interface(parent_dev, wc.interface) if wc.interface else None
+            parent_port_name = wc.ssid or wc.interface or "wifi"
+            link_source_if = (
+                f"{wc.ssid} ({wc.band})"
+                if (wc.ssid and wc.band)
+                else parent_port_name
+            )
+            observed_vlans: set[int] = set()
+            if wc.vlan_id is not None:
+                observed_vlans.add(wc.vlan_id)
+            else:
+                for (dev_id, _), meta in client_obs.get(norm_m, {}).items():
+                    if dev_id == parent_id:
+                        observed_vlans |= meta["vlans"]
+            link_speed = (
+                int(round(wc.tx_bitrate_mbps or wc.rx_bitrate_mbps))
+                if (wc.tx_bitrate_mbps or wc.rx_bitrate_mbps)
+                else (parent_if.speed_mbps if parent_if else None)
+            )
+            discovery_src = "openwrt_wifi"
+        else:
+            wc = None
+            obs_by_port = client_obs[norm_m]
+            ranked_ports: list[tuple[int, int, int, str, str, str, set[int]]] = []
+            for (dev_id, norm_port), meta in obs_by_port.items():
+                parent_dev = devices_by_id[dev_id]
+                parent_if = _find_interface(parent_dev, meta["raw_iface"])
+                is_trunk = 1 if (parent_if and parent_if.is_trunk) else 0
+                total_macs = len(fdb_port_macs.get((dev_id, norm_port), set()))
+                role_rank = _client_parent_role_order.get(parent_dev.role, 3)
+                ranked_ports.append(
+                    (total_macs, is_trunk, role_rank, dev_id, norm_port, meta["raw_iface"], meta["vlans"])
+                )
+
+            ranked_ports.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
+            _, _, _, parent_id, _, parent_port_name, observed_vlans = ranked_ports[0]
+            parent_dev = devices_by_id[parent_id]
+            parent_if = _find_interface(parent_dev, parent_port_name)
+            link_source_if = parent_port_name
+            link_speed = parent_if.speed_mbps if parent_if else None
+            discovery_src = "fdb_client"
 
         ips = mac_ips.get(norm_m, [])
         primary_ip = _pick_primary_ip(ips)
@@ -826,7 +880,9 @@ def build_topology_snapshot(
         else:
             display_name = f"client-{norm_m[-8:].replace(':', '')}"
 
-        caps = ["fdb"]
+        caps = ["wifi"] if wc is not None else ["fdb"]
+        if wc is not None and wc.is_mlo:
+            caps.append("mlo")
         if norm_m in mac_has_arp:
             caps.append("arp")
         if norm_m in mac_has_dhcp:
@@ -840,9 +896,13 @@ def build_topology_snapshot(
         client_id = f"client-{norm_m.replace(':', '')}"
         client_iface = InterfaceInfo(
             name="nic0",
-            description=f"Attached to {parent_dev.hostname} ({parent_port_name})",
+            description=(
+                f"Wi-Fi on {parent_dev.hostname} ({link_source_if})"
+                if wc is not None
+                else f"Attached to {parent_dev.hostname} ({parent_port_name})"
+            ),
             is_up=True,
-            speed_mbps=parent_if.speed_mbps if parent_if else None,
+            speed_mbps=link_speed,
             mac_address=norm_m,
             ip_addresses=ips,
             access_vlan=sorted_vlans[0] if len(sorted_vlans) == 1 else None,
@@ -854,7 +914,7 @@ def build_topology_snapshot(
             id=client_id,
             hostname=display_name,
             management_ip=primary_ip,
-            driver_used="fdb_client",
+            driver_used=discovery_src,
             role=DeviceRole.CLIENT,
             status=DeviceStatus.ONLINE,
             vendor=vendor,
@@ -862,6 +922,7 @@ def build_topology_snapshot(
             parent_device_id=parent_id,
             capabilities=caps,
             interfaces=[client_iface],
+            wireless=wc,
         )
         devices_by_id[client_id] = client_dev
         graph.add_node(client_id)
@@ -869,16 +930,16 @@ def build_topology_snapshot(
         client_link = TopologyLink(
             id=f"{parent_id}:{parent_port_name}--{client_id}:nic0",
             source_id=parent_id,
-            source_interface=parent_port_name,
+            source_interface=link_source_if,
             target_id=client_id,
             target_interface="nic0",
             link_type=LinkType.CLIENT,
-            speed_mbps=parent_if.speed_mbps if parent_if else None,
+            speed_mbps=link_speed,
             member_links=1,
             vlans=sorted_vlans,
             is_trunk=len(sorted_vlans) > 1,
             is_up=True,
-            discovery_source="fdb_client",
+            discovery_source=discovery_src,
         )
         final_links.append(client_link)
         graph.add_edge(client_link.source_id, client_link.target_id, key=client_link.id)

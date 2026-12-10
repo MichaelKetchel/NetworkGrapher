@@ -101,6 +101,38 @@ export interface RouteEntry {
   protocol: string
 }
 
+export interface WirelessRadioInfo {
+  name: string
+  up: boolean
+  band: string | null
+  channel: number | null
+  htmode: string | null
+  tx_power_dbm: number | null
+  noise_dbm: number | null
+  channel_utilization_pct: number | null
+  ssids: string[]
+  client_count: number
+}
+
+export interface WirelessClientInfo {
+  mac: string
+  ssid: string
+  bssid: string | null
+  interface: string
+  vlan_id: number | null
+  band: string | null
+  channel: number | null
+  wifi_standard: string | null
+  signal_dbm: number | null
+  noise_dbm: number | null
+  snr_db: number | null
+  tx_bitrate_mbps: number | null
+  rx_bitrate_mbps: number | null
+  inactive_ms: number | null
+  connected_seconds: number | null
+  is_mlo: boolean
+}
+
 export interface DeviceFactSheet {
   id: string
   hostname: string
@@ -128,6 +160,10 @@ export interface DeviceFactSheet {
   dhcp_leases?: DhcpLease[]
   mac_table: MacEntry[]
   routes: RouteEntry[]
+  wireless_radios?: WirelessRadioInfo[]
+  wireless_clients?: WirelessClientInfo[]
+  wireless?: WirelessClientInfo | null
+  has_unsaved_config?: boolean | null
   warnings: string[]
   error: string | null
   collected_at: string

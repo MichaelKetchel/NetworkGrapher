@@ -88,4 +88,10 @@ export const api = {
       `/api/sites/${encodeURIComponent(siteId)}/backups/${backupId}/unsaved-diff`
     )
   },
+  diffDeviceUnsaved(siteId: string, deviceId: string, refresh = false): Promise<ConfigDiffReport> {
+    const qs = refresh ? '?refresh=true' : ''
+    return request<ConfigDiffReport>(
+      `/api/sites/${encodeURIComponent(siteId)}/devices/${encodeURIComponent(deviceId)}/unsaved-diff${qs}`
+    )
+  },
 }

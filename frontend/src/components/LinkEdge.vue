@@ -16,6 +16,7 @@ const props = defineProps<
     dimmed: boolean
     highlighted: boolean
     focused: boolean
+    edgeHovered?: boolean
     routingMode: 'curved' | 'orthogonal'
     staggerOffset: number
     sourcePortLabel: string
@@ -147,12 +148,22 @@ const edgeStyle = computed(() => {
   }
 })
 
-const showPortDetail = computed(() => props.data?.selected || props.data?.focused)
+const showPortDetail = computed(() => {
+  if (props.data?.link.link_type === 'client') return false
+  return Boolean(props.data?.selected || props.data?.focused)
+})
 
 const showBadge = computed(() => {
   const lt = props.data?.link.link_type
-  if (lt !== 'virtual' && lt !== 'client') return true
-  return Boolean(props.data?.selected || props.data?.focused || props.data?.highlighted)
+  if (lt === 'client') {
+    // Only show a client link badge on direct edge hover or link selection so hovering an AP/switch
+    // with 15+ clients never covers the packed client grid with overlapping labels.
+    return Boolean(props.data?.selected || props.data?.edgeHovered)
+  }
+  if (lt === 'virtual') {
+    return Boolean(props.data?.selected || props.data?.focused || props.data?.highlighted)
+  }
+  return true
 })
 
 function shortPort(name: string): string {

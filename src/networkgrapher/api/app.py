@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from networkgrapher.backup.collector import run_site_config_backups
+from networkgrapher.backup.collector import backup_device_config, run_site_config_backups
 from networkgrapher.backup.differ import compute_config_diff
 from networkgrapher.config import settings
 from networkgrapher.discovery.collector import collect_site
@@ -272,17 +272,12 @@ def diff_site_backups(site_id: str, from_id: int, to_id: int) -> ConfigDiffRepor
     return compute_config_diff(left, right)
 
 
-@app.get("/api/sites/{site_id}/backups/{backup_id}/unsaved-diff", response_model=ConfigDiffReport)
-def diff_backup_unsaved(site_id: str, backup_id: int) -> ConfigDiffReport:
-    """Compute side-by-side diff comparing saved startup/flash config against live running config."""
-    _get_site_or_404(site_id)
-    detail = store.get_config_backup(site_id, backup_id)
-    if detail is None:
-        raise HTTPException(status_code=404, detail=f"Config backup #{backup_id} not found")
+def _build_unsaved_diff_report(detail: ConfigBackupDetail) -> ConfigDiffReport:
+    """Compute a Startup/Flash vs. Running ConfigDiffReport from a backup detail."""
     if not detail.startup_config_text:
         raise HTTPException(
             status_code=400,
-            detail=f"Backup #{backup_id} does not include a startup/flash config snapshot.",
+            detail=f"Backup #{detail.id} does not include a startup/flash config snapshot.",
         )
     startup_view = detail.model_copy(
         update={
@@ -291,6 +286,60 @@ def diff_backup_unsaved(site_id: str, backup_id: int) -> ConfigDiffReport:
         }
     )
     return compute_config_diff(startup_view, detail)
+
+
+@app.get("/api/sites/{site_id}/backups/{backup_id}/unsaved-diff", response_model=ConfigDiffReport)
+def diff_backup_unsaved(site_id: str, backup_id: int) -> ConfigDiffReport:
+    """Compute side-by-side diff comparing saved startup/flash config against live running config."""
+    _get_site_or_404(site_id)
+    detail = store.get_config_backup(site_id, backup_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Config backup #{backup_id} not found")
+    return _build_unsaved_diff_report(detail)
+
+
+@app.get("/api/sites/{site_id}/devices/{device_id}/unsaved-diff", response_model=ConfigDiffReport)
+async def diff_device_unsaved(
+    site_id: str,
+    device_id: str,
+    refresh: bool = False,
+) -> ConfigDiffReport:
+    """Compare saved startup/flash config against running config for a single device.
+
+    Reuses the latest stored unsaved backup when available (fast path), or performs a
+    strictly read-only single-device config capture when the unsaved-config alert came
+    from discovery (no matching backup yet) or when `refresh=true`.
+    """
+    site = _get_site_or_404(site_id)
+
+    if not refresh:
+        recent = store.list_config_backups(site_id, device_id=device_id, limit=5)
+        latest_valid = next((b for b in recent if not b.error), None)
+        if latest_valid is not None:
+            detail = store.get_config_backup(site_id, latest_valid.id)
+            if detail is not None and detail.startup_config_text:
+                snap = store.get_latest_snapshot(site_id)
+                snap_dev = (
+                    next((d for d in snap.devices if d.id == device_id), None)
+                    if snap is not None
+                    else None
+                )
+                discovery_flagged = bool(snap_dev and snap_dev.has_unsaved_config is True)
+                if detail.has_unsaved_changes is True or not discovery_flagged:
+                    return _build_unsaved_diff_report(detail)
+
+    fresh = await backup_device_config(site, device_id, store)
+    if fresh is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Device '{device_id}' was not found in site '{site_id}' inventory.",
+        )
+    if fresh.error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Read-only config capture failed for '{fresh.hostname}': {fresh.error}",
+        )
+    return _build_unsaved_diff_report(fresh)
 
 
 @app.get("/api/sites/{site_id}/backups/{backup_id}", response_model=ConfigBackupDetail)
