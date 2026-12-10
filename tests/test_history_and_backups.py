@@ -9,6 +9,7 @@ import pytest
 from networkgrapher.backup.collector import (
     _clean_cli_config,
     _strip_volatile_json,
+    compare_running_vs_startup,
     normalize_for_unsaved_compare,
     run_site_config_backups,
 )
@@ -323,6 +324,46 @@ def test_volatile_clock_and_opnsense_statistics_stripped_from_backups():
     )
     assert ov_a == ov_b
     assert "statistics" not in ov_a[0]
+
+
+def test_arista_startup_last_modified_line_ignored_in_unsaved_compare():
+    running = (
+        "! Command: show running-config\n"
+        "! device: sw-spine-01 (DCS-7050SX3, EOS-4.29.0F)\n"
+        "!\n"
+        "hostname sw-spine-01\n"
+        "!\n"
+        "vlan 10\n"
+        "   name Mgmt\n"
+        "!\n"
+        "interface Management1\n"
+        "   ip address 10.0.10.2/24\n"
+        "!\n"
+        "end\n"
+    )
+    startup_same = (
+        "! Command: show startup-config\n"
+        "! Startup-config last modified at  Thu Nov 26 01:56:15 2026 by admin\n"
+        "! device: sw-spine-01 (DCS-7050SX3, EOS-4.29.0F)\n"
+        "!\n"
+        "hostname sw-spine-01\n"
+        "!\n"
+        "vlan 10\n"
+        "   name Mgmt\n"
+        "!\n"
+        "interface Management1\n"
+        "   ip address 10.0.10.2/24\n"
+        "!\n"
+        "end\n"
+    )
+    running_changed = running.replace(
+        "   name Mgmt\n",
+        "   name Mgmt\n!\nvlan 20\n   name Servers\n",
+    )
+
+    assert normalize_for_unsaved_compare(running) == normalize_for_unsaved_compare(startup_same)
+    assert compare_running_vs_startup(running, startup_same) is False
+    assert compare_running_vs_startup(running_changed, startup_same) is True
 
 
 def test_discovery_unsaved_config_warning_and_fresher_discovery_clears_stale_backup(tmp_path: Path):

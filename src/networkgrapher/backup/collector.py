@@ -44,7 +44,7 @@ _VOLATILE_CONFIG_LINE_RE = re.compile(
     r"building configuration.*|"
     r"startup-config data location.*|"
     r"[^\r\n#]+#\s*show\s+(?:running-config|startup-config|configuration|current\s+running-config)\s*$|"
-    r"!\s*(?:time|command|last configuration change|nvram config last updated|no configuration change).*|"
+    r"!\s*(?:time|command|last configuration change|nvram config last updated|no configuration change|(?:startup|running)-config\s+last\s+modified).*|"
     r"end"
     r")$",
     re.IGNORECASE,
