@@ -111,3 +111,9 @@ Additional vendor coverage: **OPNsense** (API), **Brocade/Ruckus ICX** (SSH), **
   - [ ] Keep secrets/credentials resolved locally via `.env` or secret references rather than storing passwords in NetBox
 - [ ] **NetBox Sync & Reconciliation (Push — Gated):**
   - [ ] Per-diff **Push to NetBox** action buttons right inside the NetBox Audit panel (explicitly opt-in, while keeping network switches strictly read-only) for manual infrastructure drift (serials, primary IPs, missing ports, LLDP cables, VLANs/prefixes) without touching external VM sync tools
+
+---
+
+## Future Maintenance & Governance
+
+- [ ] **Automated CLA Enforcement Workflow (GitHub Actions):** If external PR volume grows, add `.github/workflows/cla.yml` using `contributor-assistant/github-action` (CLA Assistant Lite) to prompt first-time contributors to sign [CLA.md](CLA.md) via PR comment, persist an auditable signature ledger on a dedicated `cla-signatures` branch (or separate repo), and optionally enforce it via a branch protection rule on `main`.

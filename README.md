@@ -5,6 +5,8 @@ Vendor-agnostic, **read-only-by-default** network topology discovery and interac
 - **Roadmap:** [PLAN.md](PLAN.md)
 - **Architecture & Driver Reference:** [ARCHITECTURE.md](ARCHITECTURE.md)
 - **Agent & Privacy Guardrails:** [AGENTS.md](AGENTS.md)
+- **Contributing & CLA:** [CONTRIBUTING.md](CONTRIBUTING.md) · [CLA.md](CLA.md)
+- **License:** [AGPL-3.0-only](LICENSE) (commercial licensing available)
 
 ---
 
@@ -125,6 +127,9 @@ NetworkGrapher/
 ├── AGENTS.md                   # Agent safety, privacy/OPSEC & engineering guardrails
 ├── ARCHITECTURE.md             # System architecture, drivers & stitching reference
 ├── PLAN.md                     # Feature roadmap
+├── LICENSE                     # GNU Affero General Public License v3.0 (AGPL-3.0-only)
+├── CLA.md                      # Inbound Contributor License Agreement
+├── CONTRIBUTING.md             # Contribution guidelines & CLA instructions
 ├── sites/
 │   ├── demo.yaml               # Built-in offline fixture site (tracked)
 │   ├── campus.example.yaml     # Example SonicWall + Arista EOS template (tracked)
@@ -143,3 +148,16 @@ NetworkGrapher/
 ├── tests/                      # Offline pytest suite with sanitized RFC 5737 / 1918 / 7042 fixtures
 └── frontend/                   # Vue 3 + TypeScript + Pinia + Vue Flow + ELK
 ```
+
+---
+
+## License & Contributing
+
+### Dual Licensing
+
+- **Open Source (`AGPL-3.0-only`):** NetworkGrapher is licensed under the **GNU Affero General Public License v3.0** — see [LICENSE](LICENSE) for full terms. You are free to use, modify, and redistribute it under AGPLv3, including its requirement to make modified source code available to users interacting with the software over a network (Section 13).
+- **Commercial Licensing:** If you wish to use, embed, or distribute NetworkGrapher or derivative works in a commercial product or environment without the copyleft and source-disclosure obligations of AGPLv3, a separate commercial license is available from the copyright holder (Michael Ketchel). All rights not expressly granted under AGPLv3 are reserved. Please reach out via the GitHub repository to request a commercial license agreement.
+
+### Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. To support both AGPLv3 and commercial dual-licensing, all contributions are subject to the inbound [Contributor License Agreement (CLA)](CLA.md).
