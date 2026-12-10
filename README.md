@@ -10,9 +10,10 @@ Vendor-agnostic, **read-only-by-default** network topology discovery and interac
 
 ## Key Features
 
-- **Multi-vendor read-only discovery:** Arista EOS (native SSH JSON + NAPALM), SonicWall (SonicOS 7 REST API + SNMP fallback), OPNsense (REST API), Ruckus/Brocade ICX (SSH), TP-Link JetStream/Omada (SSH), TRENDnet (SSH), universal SNMP v2c, plus an offline `demo` fixture site.
-- **Intelligent topology stitching:** LLDP deduplication & uninventoried neighbor stubs, Port-Channel/LAG collapsing, ARP-assisted MAC-table link inference (for firewalls/switches without LLDP), directional VLAN mismatch detection with `trunk allowed vlan ALL` pruning, and automatic MLAG/HA cluster grouping.
-- **Interactive Vue 3 + Vue Flow UI:** Hierarchical ELK auto-layout with HA/MLAG group boxes, persistent drag-and-drop layouts per site, spread port handles with PCB-style orthogonal or curved edges, speed color-coding, hover-to-focus with inline port labels, VLAN/L3 subnet tracing, and per-site hidden-node filters.
+- **Multi-vendor read-only discovery:** Arista EOS (native SSH JSON + NAPALM), SonicWall (SonicOS 7 REST API + SNMP fallback), OPNsense (REST API), Ruckus/Brocade ICX (SSH), TP-Link JetStream/Omada (SSH), TRENDnet (SSH), Proxmox VE clusters (REST API), OpenWrt Wi-Fi APs (read-only SSH collector + radio/SSID/Wi-Fi 7 MLO client telemetry), universal SNMP v2c (`IF-MIB`, `LLDP-MIB`, `Q-BRIDGE-MIB`, `BRIDGE-MIB`, `POWER-ETHERNET-MIB`), plus an offline `demo` fixture site.
+- **Intelligent topology stitching & edge layers:** LLDP deduplication & uninventoried neighbor stubs, Port-Channel/LAG collapsing, ARP-assisted MAC-table link inference, directional VLAN mismatch detection with `trunk allowed vlan ALL` and hypervisor/AP trunk pruning, automatic MLAG/HA/PVE cluster grouping, and toggleable **VMs & LXCs** and **Clients** layers (wired FDB/ARP/DHCP/PTR/OUI + authoritative OpenWrt Wi-Fi client re-parenting).
+- **Read-only operations (backups, diffs, drift & NetBox audit):** Running-config backups with SHA-256 deduplication, side-by-side/unified config diff viewer, running-vs-startup/flash unsaved-config detection (with inline **Diff Running vs Flash** buttons in Device Details and Site Overview), snapshot-to-snapshot topology drift alerts, port telemetry counters + expandable per-port MAC drawer, NetBox read-only reconciliation audit, Docker packaging, and optional scheduled discovery/backup loops.
+- **Interactive Vue 3 + Vue Flow UI:** Hierarchical Top-Down / Left-to-Right ELK auto-layout with HA/MLAG/PVE group boxes, persistent drag-and-drop layouts per site, spread port handles with orthogonal or curved edges, speed color-coding, hover-to-focus, VLAN/L3 subnet tracing, and per-site hidden-node filters.
 - **Read-only safety guardrail:** `NG_READ_ONLY=true` globally and per-site; every implemented driver executes only read-only commands (`show ...`, HTTP `GET`, SNMP `GET`/`WALK`).
 
 ---
@@ -70,9 +71,28 @@ Vendor-agnostic, **read-only-by-default** network topology discovery and interac
 # Run strictly read-only discovery for a site and persist to SQLite
 .venv/bin/networkgrapher discover <site_id>
 
+# Capture read-only running configs (and startup/flash unsaved checks)
+.venv/bin/networkgrapher backup <site_id>
+
+# Compare latest two discovery snapshots for topology drift
+.venv/bin/networkgrapher drift <site_id>
+
+# Run strictly read-only live-vs-NetBox reconciliation audit
+.venv/bin/networkgrapher netbox-audit <site_id>
+
 # Serve the FastAPI backend (and compiled frontend/dist if built)
 .venv/bin/networkgrapher serve --host 127.0.0.1 --port 8000
 ```
+
+### Docker Compose
+
+Build and run the combined backend + compiled frontend container with mounted `sites/`, `.env`, and persistent `data/` volume:
+
+```bash
+docker compose up -d --build
+```
+
+Optional read-only background scheduling is controlled via `.env` (`NG_AUTO_DISCOVER_INTERVAL_MINUTES`, `NG_AUTO_BACKUP_INTERVAL_MINUTES`, `NG_SCHEDULED_SITES`, `NG_BACKUP_EXPORT_DIR`).
 
 ### Frontend Hot-Reload Development
 
@@ -99,6 +119,8 @@ cd frontend && npm run build
 ```text
 NetworkGrapher/
 ├── pyproject.toml              # Python dependencies & `networkgrapher` CLI entrypoint
+├── Dockerfile                  # Multi-stage container build (Node 22 frontend -> Python 3.14 runtime)
+├── compose.yaml                # Docker Compose service with sites/, .env, and data/ mounts
 ├── .env.example                # Template for local credentials (copy to .env)
 ├── AGENTS.md                   # Agent safety, privacy/OPSEC & engineering guardrails
 ├── ARCHITECTURE.md             # System architecture, drivers & stitching reference
@@ -108,12 +130,16 @@ NetworkGrapher/
 │   ├── campus.example.yaml     # Example SonicWall + Arista EOS template (tracked)
 │   └── lab.example.yaml        # Example OPNsense + ICX/TP-Link/TRENDnet template (tracked)
 ├── src/networkgrapher/
-│   ├── config.py               # Global Settings (NG_READ_ONLY, paths, timeouts)
-│   ├── cli.py                  # Typer CLI (`sites`, `discover`, `serve`)
-│   ├── models/                 # Pydantic v2 inventory (site.py) & canonical topology (topology.py)
+│   ├── config.py               # Global Settings (NG_READ_ONLY, paths, timeouts, scheduler)
+│   ├── cli.py                  # Typer CLI (`sites`, `discover`, `backup`, `drift`, `netbox-audit`, `serve`)
+│   ├── scheduler.py            # Opt-in read-only background discovery & backup loops
+│   ├── models/                 # Pydantic v2 inventory, topology, history & NetBox models
 │   ├── drivers/                # Read-only vendor drivers normalizing into DeviceFactSheet
-│   ├── discovery/              # Async collector (collector.py) & graph stitcher (stitcher.py)
-│   ├── storage/                # SQLite snapshot, layout, and hidden-node persistence
+│   ├── discovery/              # Async collector, client enrichment, stitcher & drift diffing
+│   ├── backup/                 # Read-only running/startup config backups & diff engine
+│   ├── integrations/           # Read-only NetBox API client & reconciliation diff
+│   ├── storage/                # SQLite snapshot, layout, hidden-node & backup persistence
 │   └── api/                    # FastAPI REST endpoints + static frontend mount
+├── tests/                      # Offline pytest suite with sanitized RFC 5737 / 1918 / 7042 fixtures
 └── frontend/                   # Vue 3 + TypeScript + Pinia + Vue Flow + ELK
 ```

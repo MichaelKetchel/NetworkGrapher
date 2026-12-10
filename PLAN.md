@@ -8,7 +8,7 @@ Vendor-agnostic network discovery, interactive multi-layer topology visualizatio
 
 1. **Read-Only by Default:** `NG_READ_ONLY=true` globally and per-site until Phase 3 write workflows are explicitly enabled and confirmed. Every Phase 1/2 driver uses strictly read-only commands (`show ...`, HTTP `GET`, SNMP `GET`/`WALK`).
 2. **Per-Site Isolation:** Inventories (`sites/<site>.yaml`, gitignored for private sites), credentials (`.env`), SQLite topology snapshots, saved canvas layouts, and hidden-node filters are isolated per site.
-3. **Vendor-Agnostic Canonical Schema:** Every driver normalizes raw device output into [`DeviceFactSheet`](src/networkgrapher/models/topology.py) so stitching, VLAN validation, HA grouping, and the Vue 3 UI work identically across Arista, SonicWall, OPNsense, Ruckus/Brocade ICX, TP-Link, TRENDnet, and Proxmox.
+3. **Vendor-Agnostic Canonical Schema:** Every driver normalizes raw device output into [`DeviceFactSheet`](src/networkgrapher/models/topology.py) so stitching, VLAN validation, HA grouping, and the Vue 3 UI work identically across Arista, SonicWall, OPNsense, Ruckus/Brocade ICX, TP-Link, TRENDnet, Proxmox, and OpenWrt.
 
 ---
 
@@ -80,8 +80,8 @@ Additional vendor coverage: **OPNsense** (API), **Brocade/Ruckus ICX** (SSH), **
 
 ## Phase 2 — Read-Only Operations: Backups, Diffing & Drift Detection ✅
 
-- [x] **Running-Config Backups:** Read-only `show running-config` / `show current running-config` / OPNsense XML or JSON export / Proxmox node+guest JSON export stored per site in SQLite with SHA-256 change detection
-- [x] **Config Diff Viewer:** Side-by-side and unified diff modal between any two historical backup revisions in the UI, plus config download
+- [x] **Running-Config Backups:** Read-only `show running-config` / `show current running-config` / OPNsense XML or JSON export / Proxmox node+guest JSON export / OpenWrt sanitized `uci export` stored per site in SQLite with SHA-256 change detection
+- [x] **Config Diff Viewer & Inline Unsaved-Config Diffs:** Side-by-side and unified diff modal between any two historical backup revisions or Startup/Flash vs. Running (with inline **Diff Running vs Flash** buttons in Device Details and Site Overview warnings, on-demand single-device read-only capture, **Refresh Live**, and config download)
 - [x] **Topology Drift Alerts:** Compare any two persisted `TopologySnapshot` runs (defaults to latest vs. previous) to surface new/missing devices & links, speed downgrades (e.g., 10G → 1G), LAG member drops, VM migrations, new/resolved VLAN mismatches, and HA/MLAG state degradation
 - [x] **Read-Only Telemetry, Containerization & Scheduling:**
   - [x] Port packet/traffic/error/drop counters (`IF-MIB`/`IF-X-MIB`, Arista EOS JSON, OPNsense statistics, NAPALM, Ruckus ICX) and expandable per-port observed downstream MACs/IPs in the Device Inspector
