@@ -37,5 +37,11 @@ Before **every** `git commit`, always run a verification pass over `git diff --c
 - **Paramiko pin (`pyproject.toml`):** Keep `paramiko>=3.5.0,<4.0.0`. Paramiko 4+/5+ removed legacy KEX/host-key algorithms (`diffie-hellman-group14-sha1`, `ssh-rsa`) needed by older managed switches (e.g., Ruckus ICX IronWare 08.0.x).
 - **Driver timeouts:** Always read `settings.device_timeout_seconds` from `networkgrapher.config.settings`.
 - **Per-site isolation:** Inventories, snapshots, saved canvas positions, and hidden-node lists must remain strictly scoped by `site_id`.
-- **Frontend stack (`frontend/`):** Vue 3 (`<script setup>`), TypeScript, Pinia, `@vue-flow/core`, `elkjs`. Always use `shallowRef` (not `ref`) for Vue Flow `nodes` and `edges` to avoid TypeScript `TS2589` recursive type instantiation errors. Verify frontend changes with `npm run build` (`vue-tsc -b && vite build`).
+- **Frontend stack (`frontend/`):** Vue 3 (`<script setup>`), TypeScript, Pinia, `@vue-flow/core`, `elkjs`.
+  - Always use `shallowRef` (not `ref`) for Vue Flow `nodes` and `edges` to avoid TypeScript `TS2589` recursive type instantiation errors.
+  - Keep `import.meta.hot.invalidate()` (not `acceptHMRUpdate`) in the Pinia setup store (`stores/topology.ts`) so newly added store refs/actions never leave stale proxies during `npm run dev`.
+  - In `DeviceNode.vue`, keep `.is-dimmed` rules *after* `.is-stopped` so stopped VMs/LXCs dim properly during hover-to-focus and VLAN tracing.
+  - Verify frontend changes with `npm run build` (`vue-tsc -b && vite build`).
+- **Backend testing:** Verify backend changes with `.venv/bin/pytest` (all tests must remain offline and use only sanitized RFC 5737 / RFC 1918 / RFC 7042 fixtures).
+- **Config backup determinism:** Strip volatile wall-clock lines (`clock set ...`, `! Time:`) and runtime telemetry (`statistics`, packet/byte counters) before hashing/saving configs, and anchor TP-Link JetStream config reads on `^end\n<prompt>#` with a truncation guard before flagging unsaved changes.
 - **No secret logging:** Never print `.env` contents, credentials, or tokens in terminal output, logs, or responses.
