@@ -103,18 +103,48 @@ def _collect_tplink_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
 
     warnings: list[str] = []
     with ConnectHandler(**conn_params) as conn:
-        def _show(cmd: str) -> str:
-            try:
-                return conn.send_command(cmd, read_timeout=20)
-            except Exception as exc:  # noqa: BLE001
-                warnings.append(f"{cmd}: {exc}")
-                return ""
+        # Re-sync prompt after Netmiko's session_preparation to avoid stale buffer desync
+        conn.clear_buffer()
+        conn.find_prompt()
+        prompt_re = rf"{re.escape(conn.base_prompt)}\s*#" if conn.base_prompt else r"#"
 
-        sys_out = _show("show system-info")
-        if_out = _show("show interface status")
-        sp_out = _show("show interface switchport")
-        vlan_out = _show("show vlan brief")
-        ip_out = _show("show ip interface brief")
+        def _show(cmd: str, expect_nonempty: bool = False) -> str:
+            for attempt in range(2):
+                conn.clear_buffer()
+                try:
+                    out = conn.send_command(
+                        cmd,
+                        expect_string=prompt_re,
+                        read_timeout=20,
+                        cmd_verify=True,
+                        strip_prompt=True,
+                        strip_command=True,
+                    )
+                except Exception:  # noqa: BLE001
+                    # Fallback if a long command wraps on TP-Link's fixed terminal width
+                    try:
+                        conn.clear_buffer()
+                        out = conn.send_command(
+                            cmd,
+                            expect_string=prompt_re,
+                            read_timeout=20,
+                            cmd_verify=False,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        if attempt == 1:
+                            warnings.append(f"{cmd}: {exc}")
+                            return ""
+                        continue
+                if out.strip() or not expect_nonempty:
+                    return out
+                conn.find_prompt()
+            return ""
+
+        sys_out = _show("show system-info", expect_nonempty=True)
+        if_out = _show("show interface status", expect_nonempty=True)
+        sp_out = _show("show interface switchport", expect_nonempty=True)
+        vlan_out = _show("show vlan brief", expect_nonempty=True)
+        ip_out = _show("show ip interface brief", expect_nonempty=True)
         poe_out = _show("show power inline information interface")
         lldp_out = _show("show lldp neighbor-information")
         mac_out = _show("show mac address-table dynamic")
@@ -229,20 +259,60 @@ def _collect_tplink_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         )
 
     # 7. LLDP neighbors (if enabled)
+    # JetStream table format:
+    # Port | Device ID | Port ID | management address | Port Description | System Name
+    # Trailing columns may be blank (e.g., when neighbor doesn't advertise System Name / Mgmt IP).
     lldp_neighbors: list[LldpNeighbor] = []
     if "global status of lldp: disable" not in lldp_out.lower():
+        col_starts: dict[str, int] = {}
         for line in lldp_out.splitlines():
-            lm = re.match(
-                r"^\s*((?:Te|Tw|Gi|Fa|Fo)\d+(?:/\d+)*)\s+(\S+)\s+(\S+)\s+(\S+)",
-                line,
-            )
-            if lm:
+            low = line.lower()
+            if "device id" in low and "port id" in low:
+                for col_key, label in (
+                    ("port", "port"),
+                    ("device_id", "device id"),
+                    ("port_id", "port id"),
+                    ("mgmt_ip", "management address"),
+                    ("port_desc", "port description"),
+                    ("sys_name", "system name"),
+                ):
+                    idx = low.find(label)
+                    if idx >= 0:
+                        col_starts[col_key] = idx
+                continue
+
+            if not re.match(r"^\s*(?:Te|Tw|Gi|Fa|Fo)\d+(?:/\d+)*\b", line):
+                continue
+
+            if col_starts:
+                ordered = sorted(col_starts.items(), key=lambda kv: kv[1])
+                fields: dict[str, str] = {}
+                for i, (key, start) in enumerate(ordered):
+                    end = ordered[i + 1][1] if i + 1 < len(ordered) else len(line)
+                    fields[key] = line[start:end].strip() if start < len(line) else ""
+                local_if = fields.get("port", "")
+                dev_id_raw = fields.get("device_id", "")
+                remote_if = fields.get("port_id", "")
+                mgmt_ip = fields.get("mgmt_ip", "") or None
+                sys_name = fields.get("sys_name", "")
+            else:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                local_if, dev_id_raw, remote_if = parts[0], parts[1], parts[2]
+                mgmt_ip = None
+                sys_name = parts[3] if len(parts) >= 4 else ""
+
+            chassis = _norm_mac(dev_id_raw) or dev_id_raw or None
+            remote_host = sys_name or chassis or remote_if
+            if local_if and remote_host:
                 lldp_neighbors.append(
                     LldpNeighbor(
-                        local_interface=lm.group(1),
-                        remote_chassis_id=_norm_mac(lm.group(2)) or lm.group(2),
-                        remote_interface=lm.group(3),
-                        remote_hostname=lm.group(4),
+                        local_interface=local_if,
+                        remote_chassis_id=chassis,
+                        remote_interface=remote_if,
+                        remote_hostname=remote_host,
+                        remote_management_ip=mgmt_ip,
                     )
                 )
 

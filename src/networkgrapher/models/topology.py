@@ -14,6 +14,9 @@ class DeviceRole(StrEnum):
     CORE_SWITCH = "core_switch"
     ACCESS_SWITCH = "access_switch"
     AP = "ap"
+    HYPERVISOR = "hypervisor"
+    VM = "vm"
+    CONTAINER = "container"
     UNKNOWN = "unknown"
 
 
@@ -21,6 +24,7 @@ class DeviceStatus(StrEnum):
     ONLINE = "online"
     DEGRADED = "degraded"
     UNREACHABLE = "unreachable"
+    STOPPED = "stopped"
     DISCOVERED_NEIGHBOR = "discovered_neighbor"
 
 
@@ -29,6 +33,7 @@ class LinkType(StrEnum):
     LAG = "lag"
     INFERRED_MAC = "inferred_mac"
     L3_GATEWAY = "l3_gateway"
+    VIRTUAL = "virtual"
 
 
 class InterfaceInfo(BaseModel):
@@ -46,6 +51,8 @@ class InterfaceInfo(BaseModel):
     is_trunk: bool = False
     trunk_allows_all: bool = False
     lag_member_of: str | None = None
+    bridge_ports: list[str] = Field(default_factory=list)
+    parent_bridge: str | None = None
     poe_enabled: bool | None = None
     poe_watts: float | None = None
 
@@ -113,6 +120,9 @@ class DeviceFactSheet(BaseModel):
     ha_state: str | None = None
     ha_peer_link: str | None = None
     ha_system_id: str | None = None
+    parent_device_id: str | None = None
+    vmid: int | None = None
+    guest_type: str | None = None
     capabilities: list[str] = Field(default_factory=lambda: ["read_only_discovery"])
     interfaces: list[InterfaceInfo] = Field(default_factory=list)
     lldp_neighbors: list[LldpNeighbor] = Field(default_factory=list)

@@ -1,6 +1,20 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { AlertTriangle, Cable, EyeOff, Info, Layers, Link2, Network, Server, X, Zap } from 'lucide-vue-next'
+import {
+  AlertTriangle,
+  Box,
+  Cable,
+  Cpu,
+  EyeOff,
+  Info,
+  Layers,
+  Link2,
+  Monitor,
+  Network,
+  Server,
+  X,
+  Zap,
+} from 'lucide-vue-next'
 import { useTopologyStore } from '../stores/topology'
 
 const store = useTopologyStore()
@@ -30,6 +44,36 @@ const selectedDeviceHaPeers = computed(() => {
     (d) => d.id !== dev.id && d.ha_group_id === dev.ha_group_id
   )
 })
+
+const selectedDeviceGuests = computed(() => {
+  const dev = store.selectedDevice
+  if (!dev) return []
+  return store.hostedGuestsByDevice[dev.id] ?? []
+})
+
+const selectedDeviceHost = computed(() => {
+  const parentId = store.selectedDevice?.parent_device_id
+  if (!parentId || !store.snapshot) return null
+  return store.snapshot.devices.find((d) => d.id === parentId) ?? null
+})
+
+function guestBadges(guest: { interfaces: Array<{ parent_bridge?: string | null; access_vlan: number | null; tagged_vlans: number[] }> }): string {
+  const bridges = Array.from(
+    new Set(guest.interfaces.map((i) => i.parent_bridge).filter((b): b is string => Boolean(b)))
+  )
+  const vlans = Array.from(
+    new Set(
+      guest.interfaces.flatMap((i) => [
+        ...(i.access_vlan !== null ? [i.access_vlan] : []),
+        ...i.tagged_vlans,
+      ])
+    )
+  ).sort((a, b) => a - b)
+  const parts: string[] = []
+  if (bridges.length) parts.push(bridges.join(', '))
+  if (vlans.length) parts.push(`VLAN ${vlans.join(', ')}`)
+  return parts.join(' · ')
+}
 
 function formatHaLabel(groupId: string): string {
   return groupId.includes(':') ? groupId.split(':', 2)[1] : groupId
@@ -74,7 +118,10 @@ function formatSpeed(mbps: number | null): string {
       </div>
 
       <div v-if="store.selectedDevice.ha_group_id" class="section">
-        <h3><Link2 :size="13" /> HA / MLAG</h3>
+        <h3>
+          <Link2 :size="13" />
+          {{ store.selectedDevice.ha_group_id.startsWith('pve:') ? 'Proxmox Cluster' : 'HA / MLAG' }}
+        </h3>
         <div class="kv-grid">
           <div>
             <span>Domain / Group</span>
@@ -114,6 +161,51 @@ function formatSpeed(mbps: number | null): string {
         </div>
       </div>
 
+      <div v-if="selectedDeviceHost" class="section">
+        <h3><Cpu :size="13" /> Virtualization Host</h3>
+        <div class="peer-row">
+          <span class="hint">Hosted on:</span>
+          <button class="chip" @click="store.selectDevice(selectedDeviceHost.id)">
+            {{ selectedDeviceHost.hostname }}
+          </button>
+          <span v-if="store.selectedDevice.vmid" class="tag mono">
+            {{ store.selectedDevice.guest_type === 'lxc' ? 'LXC' : 'VM' }} #{{ store.selectedDevice.vmid }}
+          </span>
+        </div>
+      </div>
+
+      <div v-if="selectedDeviceGuests.length" class="section">
+        <h3>
+          <Monitor :size="13" /> Hosted VMs &amp; LXCs ({{ selectedDeviceGuests.length }})
+        </h3>
+        <div class="list-stack">
+          <button
+            v-for="guest in selectedDeviceGuests"
+            :key="guest.id"
+            class="list-item"
+            @click="store.selectDevice(guest.id)"
+          >
+            <div class="list-title">
+              <span class="port-cell">
+                <span class="dot" :class="guest.status === 'online' ? 'dot-up' : 'dot-down'" />
+                <component :is="guest.guest_type === 'lxc' ? Box : Monitor" :size="12" />
+                <span>{{ guest.hostname }}</span>
+              </span>
+              <span class="tag mono">
+                {{ guest.guest_type === 'lxc' ? 'LXC' : 'VM' }}{{ guest.vmid ? ` #${guest.vmid}` : '' }}
+              </span>
+            </div>
+            <div class="subtext">
+              <span v-if="guest.management_ip && guest.management_ip !== 'unknown'" class="mono">
+                {{ guest.management_ip }}
+              </span>
+              <span v-if="guest.management_ip && guest.management_ip !== 'unknown' && guestBadges(guest)"> · </span>
+              <span>{{ guestBadges(guest) || guest.status }}</span>
+            </div>
+          </button>
+        </div>
+      </div>
+
       <div v-if="store.selectedDevice.error" class="alert alert-error">
         <AlertTriangle :size="14" />
         <span>{{ store.selectedDevice.error }}</span>
@@ -149,6 +241,9 @@ function formatSpeed(mbps: number | null): string {
                     <span class="mono">{{ iface.name }}</span>
                   </div>
                   <div v-if="iface.description" class="subtext">{{ iface.description }}</div>
+                  <div v-if="iface.bridge_ports?.length" class="subtext mono">
+                    ports: {{ iface.bridge_ports.join(', ') }}
+                  </div>
                 </td>
                 <td class="mono">
                   {{ formatSpeed(iface.speed_mbps) }}
@@ -285,7 +380,7 @@ function formatSpeed(mbps: number | null): string {
       </div>
 
       <div v-if="store.snapshot.ha_groups?.length" class="section">
-        <h3><Link2 :size="13" /> HA / MLAG Pairs ({{ store.snapshot.ha_groups.length }})</h3>
+        <h3><Link2 :size="13" /> Clusters &amp; HA / MLAG ({{ store.snapshot.ha_groups.length }})</h3>
         <div class="list-stack">
           <div v-for="grp in store.snapshot.ha_groups" :key="grp.id" class="ha-card">
             <div class="list-title">

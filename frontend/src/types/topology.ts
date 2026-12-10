@@ -4,15 +4,19 @@ export type DeviceRole =
   | 'core_switch'
   | 'access_switch'
   | 'ap'
+  | 'hypervisor'
+  | 'vm'
+  | 'container'
   | 'unknown'
 
 export type DeviceStatus =
   | 'online'
   | 'degraded'
   | 'unreachable'
+  | 'stopped'
   | 'discovered_neighbor'
 
-export type LinkType = 'physical' | 'lag' | 'inferred_mac' | 'l3_gateway'
+export type LinkType = 'physical' | 'lag' | 'inferred_mac' | 'l3_gateway' | 'virtual'
 
 export interface SiteSummary {
   id: string
@@ -36,6 +40,8 @@ export interface InterfaceInfo {
   is_trunk: boolean
   trunk_allows_all?: boolean
   lag_member_of: string | null
+  bridge_ports?: string[]
+  parent_bridge?: string | null
   poe_enabled: boolean | null
   poe_watts: number | null
 }
@@ -91,6 +97,9 @@ export interface DeviceFactSheet {
   ha_state?: string | null
   ha_peer_link?: string | null
   ha_system_id?: string | null
+  parent_device_id?: string | null
+  vmid?: number | null
+  guest_type?: string | null
   capabilities: string[]
   interfaces: InterfaceInfo[]
   lldp_neighbors: LldpNeighbor[]

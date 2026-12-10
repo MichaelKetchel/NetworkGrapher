@@ -18,7 +18,7 @@ class DiscoveryDriver(Protocol):
 
     name: str
 
-    async def discover(self, target: DeviceTarget) -> DeviceFactSheet:
+    async def discover(self, target: DeviceTarget) -> DeviceFactSheet | list[DeviceFactSheet]:
         """Collect normalized read-only facts from `target` without modifying device state."""
         ...
 
@@ -29,6 +29,7 @@ def get_driver(target: DeviceTarget) -> DiscoveryDriver:
     from networkgrapher.drivers.demo_driver import DemoDriver
     from networkgrapher.drivers.napalm_driver import NapalmDriver
     from networkgrapher.drivers.opnsense_driver import OpnsenseDriver
+    from networkgrapher.drivers.proxmox_driver import ProxmoxDriver
     from networkgrapher.drivers.ruckus_icx_driver import RuckusIcxDriver
     from networkgrapher.drivers.snmp_driver import SnmpDriver
     from networkgrapher.drivers.sonicwall_driver import SonicWallDriver
@@ -52,6 +53,8 @@ def get_driver(target: DeviceTarget) -> DiscoveryDriver:
             return TpLinkSshDriver()
         case "trendnet_ssh":
             return TrendnetSshDriver()
+        case "proxmox":
+            return ProxmoxDriver()
         case "demo":
             return DemoDriver()
         case _:

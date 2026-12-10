@@ -47,3 +47,19 @@ devices:
     vendor: TRENDnet
     username: ${LAB_SWITCH_USER}
     password: ${LAB_SWITCH_PASS}
+
+  # Single cluster entry discovers all Proxmox VE nodes, bridges, bonds, VMs & LXCs (GET only)
+  - id: pve
+    hostname: pve-cluster
+    host: 192.168.1.10
+    driver: proxmox
+    role: hypervisor
+    vendor: Proxmox VE
+    api_key: ${LAB_PROXMOX_TOKEN_ID}
+    api_secret: ${LAB_PROXMOX_TOKEN_SECRET}
+    optional_args:
+      port: 8006
+      verify_ssl: false
+      include_guests: true
+      include_stopped_guests: true
+      query_guest_agent: true

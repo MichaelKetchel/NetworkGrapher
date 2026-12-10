@@ -23,6 +23,7 @@ DriverType = Literal[
     "ruckus_icx",
     "tplink_ssh",
     "trendnet_ssh",
+    "proxmox",
     "demo",
 ]
 

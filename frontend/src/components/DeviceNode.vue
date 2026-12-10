@@ -1,7 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, watch } from 'vue'
 import { Handle, Position, useVueFlow } from '@vue-flow/core'
-import { Shield, Network, Server, Wifi, HelpCircle, Zap, AlertTriangle, Link2 } from 'lucide-vue-next'
+import {
+  Shield,
+  Network,
+  Server,
+  Wifi,
+  HelpCircle,
+  Zap,
+  AlertTriangle,
+  Link2,
+  Cpu,
+  Monitor,
+  Box,
+} from 'lucide-vue-next'
 import type { DeviceFactSheet } from '../types/topology'
 
 export interface HandleCounts {
@@ -19,6 +31,7 @@ const props = defineProps<{
     dimmed: boolean
     highlighted: boolean
     handleCounts?: HandleCounts
+    hostedGuestCount?: number
   }
 }>()
 
@@ -59,6 +72,12 @@ const roleMeta = computed(() => {
       return { icon: Network, accent: '#10b981', label: 'Access Switch' }
     case 'ap':
       return { icon: Wifi, accent: '#06b6d4', label: 'Access Point' }
+    case 'hypervisor':
+      return { icon: Cpu, accent: '#f97316', label: 'Hypervisor' }
+    case 'vm':
+      return { icon: Monitor, accent: '#38bdf8', label: 'VM' }
+    case 'container':
+      return { icon: Box, accent: '#2dd4bf', label: 'Container' }
     default:
       return { icon: HelpCircle, accent: '#64748b', label: 'Neighbor' }
   }
@@ -76,7 +95,7 @@ const totalPoeWatts = computed(() => {
 const haBadge = computed(() => {
   const gid = props.data.device.ha_group_id
   if (!gid) return null
-  const proto = gid.startsWith('mlag:') ? 'MLAG' : 'HA'
+  const proto = gid.startsWith('mlag:') ? 'MLAG' : gid.startsWith('pve:') ? 'PVE' : 'HA'
   const state = (props.data.device.ha_state ?? 'active').toLowerCase()
   return { proto, state, active: state === 'active' || state === 'configured' }
 })
@@ -90,6 +109,7 @@ const haBadge = computed(() => {
       'is-dimmed': data.dimmed,
       'is-highlighted': data.highlighted,
       'is-stub': data.device.status === 'discovered_neighbor',
+      'is-stopped': data.device.status === 'stopped',
       'is-error': data.device.status === 'unreachable',
     }"
     :style="{ '--accent': roleMeta.accent }"
@@ -138,6 +158,13 @@ const haBadge = computed(() => {
       <span class="pill">{{ upInterfaces }}/{{ data.device.interfaces.length }} up</span>
       <span v-if="data.device.vlans.length" class="pill pill-vlan">
         {{ data.device.vlans.length }} VLANs
+      </span>
+      <span
+        v-if="data.hostedGuestCount && data.hostedGuestCount > 0"
+        class="pill pill-guest"
+        title="Hosted VMs and LXC containers"
+      >
+        {{ data.hostedGuestCount }} guests
       </span>
       <span
         v-if="haBadge"
@@ -216,6 +243,11 @@ const haBadge = computed(() => {
   background: #0f172a;
 }
 
+.device-node.is-stopped {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
 .device-node.is-error {
   border-top-color: #ef4444;
 }
@@ -267,6 +299,9 @@ const haBadge = computed(() => {
 .status-discovered_neighbor {
   background: #f59e0b;
 }
+.status-stopped {
+  background: #64748b;
+}
 
 .node-meta {
   font-size: 11px;
@@ -309,6 +344,12 @@ const haBadge = computed(() => {
   background: rgba(59, 130, 246, 0.14);
   border-color: rgba(59, 130, 246, 0.35);
   color: #93c5fd;
+}
+
+.pill-guest {
+  background: rgba(249, 115, 22, 0.14);
+  border-color: rgba(249, 115, 22, 0.38);
+  color: #fdba74;
 }
 
 .pill-ha {

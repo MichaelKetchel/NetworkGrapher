@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { api } from '../api/client'
 import type {
   DeviceFactSheet,
@@ -8,6 +8,46 @@ import type {
   TopologyLink,
   TopologySnapshot,
 } from '../types/topology'
+
+const ACTIVE_SITE_STORAGE_KEY = 'networkgrapher:activeSiteId'
+const LAYOUT_DIR_STORAGE_KEY = 'networkgrapher:layoutDirection'
+
+export type LayoutDirection = 'TB' | 'LR'
+
+function readSavedLayoutDirection(): LayoutDirection {
+  try {
+    const val = window.localStorage.getItem(LAYOUT_DIR_STORAGE_KEY)
+    return val === 'LR' ? 'LR' : 'TB'
+  } catch {
+    return 'TB'
+  }
+}
+
+function writeSavedLayoutDirection(dir: LayoutDirection): void {
+  try {
+    window.localStorage.setItem(LAYOUT_DIR_STORAGE_KEY, dir)
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readSavedSiteId(): string | null {
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('site')
+    if (fromUrl) return fromUrl
+    return window.localStorage.getItem(ACTIVE_SITE_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function writeSavedSiteId(siteId: string): void {
+  try {
+    window.localStorage.setItem(ACTIVE_SITE_STORAGE_KEY, siteId)
+  } catch {
+    // Ignore storage errors (e.g., private browsing restrictions)
+  }
+}
 
 export const useTopologyStore = defineStore('topology', () => {
   const sites = ref<SiteSummary[]>([])
@@ -21,11 +61,19 @@ export const useTopologyStore = defineStore('topology', () => {
   const selectedVlanId = ref<number | null>(null)
   const selectedSubnetCidr = ref<string | null>(null)
 
-  // Canvas clutter & edge routing toggles
+  // Canvas clutter, edge layer & edge routing toggles
   const hideUnnamedEndpoints = ref<boolean>(true)
   const showInferredLinks = ref<boolean>(true)
+  const showHypervisors = ref<boolean>(true)
+  const showGuests = ref<boolean>(false)
   const edgeRoutingMode = ref<'curved' | 'orthogonal'>('curved')
+  const layoutDirection = ref<LayoutDirection>(readSavedLayoutDirection())
   const hiddenNodeIds = ref<string[]>([])
+
+  function setLayoutDirection(dir: LayoutDirection) {
+    layoutDirection.value = dir
+    writeSavedLayoutDirection(dir)
+  }
 
   // Inspector selection
   const selectedDeviceId = ref<string | null>(null)
@@ -36,9 +84,29 @@ export const useTopologyStore = defineStore('topology', () => {
   const isUnnamedEndpoint = (d: DeviceFactSheet) =>
     d.status === 'discovered_neighbor' && MAC_ONLY_RE.test(d.hostname.trim())
 
+  const isGuestDevice = (d: DeviceFactSheet) => d.role === 'vm' || d.role === 'container'
+
   const unnamedEndpointCount = computed(() =>
     (snapshot.value?.devices ?? []).filter(isUnnamedEndpoint).length
   )
+
+  const hypervisorCount = computed(() =>
+    (snapshot.value?.devices ?? []).filter((d) => d.role === 'hypervisor').length
+  )
+
+  const guestCount = computed(() =>
+    (snapshot.value?.devices ?? []).filter(isGuestDevice).length
+  )
+
+  const hostedGuestsByDevice = computed<Record<string, DeviceFactSheet[]>>(() => {
+    const map: Record<string, DeviceFactSheet[]> = {}
+    for (const d of snapshot.value?.devices ?? []) {
+      if (!d.parent_device_id) continue
+      if (!map[d.parent_device_id]) map[d.parent_device_id] = []
+      map[d.parent_device_id].push(d)
+    }
+    return map
+  })
 
   const inferredLinkCount = computed(() =>
     (snapshot.value?.links ?? []).filter((l) => l.link_type === 'inferred_mac').length
@@ -56,6 +124,8 @@ export const useTopologyStore = defineStore('topology', () => {
     return devs.filter((d) => {
       if (hiddenNodeSet.value.has(d.id)) return false
       if (hideUnnamedEndpoints.value && isUnnamedEndpoint(d)) return false
+      if (!showHypervisors.value && (d.role === 'hypervisor' || isGuestDevice(d))) return false
+      if (!showGuests.value && isGuestDevice(d)) return false
       return true
     })
   })
@@ -124,7 +194,9 @@ export const useTopologyStore = defineStore('topology', () => {
     try {
       sites.value = await api.listSites()
       if (sites.value.length > 0 && !activeSiteId.value) {
-        const preferred = sites.value.find((s) => s.id === 'work') ?? sites.value[0]
+        const savedId = readSavedSiteId()
+        const preferred =
+          (savedId ? sites.value.find((s) => s.id === savedId) : undefined) ?? sites.value[0]
         await selectSite(preferred.id)
       }
     } catch (err) {
@@ -136,6 +208,7 @@ export const useTopologyStore = defineStore('topology', () => {
 
   async function selectSite(siteId: string) {
     activeSiteId.value = siteId
+    writeSavedSiteId(siteId)
     selectedDeviceId.value = null
     selectedLinkId.value = null
     selectedVlanId.value = null
@@ -246,10 +319,17 @@ export const useTopologyStore = defineStore('topology', () => {
     selectedSubnetCidr,
     hideUnnamedEndpoints,
     showInferredLinks,
+    showHypervisors,
+    showGuests,
     edgeRoutingMode,
+    layoutDirection,
+    setLayoutDirection,
     hiddenNodeIds,
     hiddenDevices,
     unnamedEndpointCount,
+    hypervisorCount,
+    guestCount,
+    hostedGuestsByDevice,
     inferredLinkCount,
     visibleDevices,
     visibleLinks,
@@ -273,3 +353,7 @@ export const useTopologyStore = defineStore('topology', () => {
     selectLink,
   }
 })
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useTopologyStore, import.meta.hot))
+}

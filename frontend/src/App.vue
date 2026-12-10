@@ -21,8 +21,21 @@ function onSiteChange(event: Event) {
   }
 }
 
+function onToggleGuests(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  store.showGuests = checked
+  if (checked && !store.showHypervisors) {
+    store.showHypervisors = true
+  }
+}
+
 function handleAutoLayout() {
   void canvasRef.value?.runAutoLayout()
+}
+
+function toggleLayoutDirection() {
+  const next = store.layoutDirection === 'LR' ? 'TB' : 'LR'
+  store.setLayoutDirection(next)
 }
 </script>
 
@@ -78,6 +91,22 @@ function handleAutoLayout() {
         </div>
 
         <label
+          v-if="store.hypervisorCount > 0"
+          class="toggle-pill"
+          title="Show or hide virtualization hypervisors (e.g., Proxmox VE hosts)"
+        >
+          <input v-model="store.showHypervisors" type="checkbox" />
+          <span>Hypervisors ({{ store.hypervisorCount }})</span>
+        </label>
+        <label
+          v-if="store.guestCount > 0"
+          class="toggle-pill"
+          title="Show or hide VMs and LXC containers on the topology canvas"
+        >
+          <input :checked="store.showGuests" type="checkbox" @change="onToggleGuests" />
+          <span>VMs &amp; LXCs ({{ store.guestCount }})</span>
+        </label>
+        <label
           v-if="store.unnamedEndpointCount > 0"
           class="toggle-pill"
           title="Hide unnamed MAC-only LLDP endpoints (e.g., server NICs)"
@@ -93,6 +122,13 @@ function handleAutoLayout() {
           <input v-model="store.showInferredLinks" type="checkbox" />
           <span>MAC Links ({{ store.inferredLinkCount }})</span>
         </label>
+        <button
+          class="btn btn-secondary"
+          title="Switch between Top-Down and Left-to-Right hierarchical layout"
+          @click="toggleLayoutDirection"
+        >
+          {{ store.layoutDirection === 'LR' ? 'Layout: Left-Right' : 'Layout: Top-Down' }}
+        </button>
         <button
           class="btn btn-secondary"
           title="Switch between curved Bezier cables and staggered orthogonal lines"

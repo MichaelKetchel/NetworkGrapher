@@ -33,10 +33,12 @@ def _norm_host(name: str) -> str:
 def _norm_if(name: str) -> str:
     """Normalize common interface abbreviations and strip vendor quotes for matching."""
     cleaned = name.strip().strip("\"'").strip().lower()
-    cleaned = re.sub(r"^ethernet", "eth", cleaned)
+    cleaned = re.sub(r"^ethernet\s*", "eth", cleaned)
     cleaned = re.sub(r"^et(?=\d)", "eth", cleaned)
-    cleaned = re.sub(r"^gigabitethernet", "gi", cleaned)
-    cleaned = re.sub(r"^tengigabitethernet", "te", cleaned)
+    cleaned = re.sub(r"^ten[- ]?gigabit[- ]?ethernet\s*", "te", cleaned)
+    cleaned = re.sub(r"^two[- ]?gigabit[- ]?ethernet\s*", "tw", cleaned)
+    cleaned = re.sub(r"^gigabit[- ]?ethernet\s*", "gi", cleaned)
+    cleaned = re.sub(r"^fast[- ]?ethernet\s*", "fa", cleaned)
     return cleaned
 
 
@@ -65,12 +67,91 @@ def _find_interface(device: DeviceFactSheet, iface_name: str) -> InterfaceInfo |
     return None
 
 
+def _resolve_uplink_interface(device: DeviceFactSheet, iface_name: str) -> str:
+    """Resolve a Proxmox bridge (e.g., vmbr0) to its single physical/bond uplink if unambiguous."""
+    cur = iface_name
+    visited: set[str] = set()
+    while cur and cur not in visited:
+        visited.add(cur)
+        iface_obj = _find_interface(device, cur)
+        if iface_obj is None or not iface_obj.bridge_ports:
+            return cur
+        # Stop at a bond so bond0 stays the uplink rather than picking an arbitrary slave
+        if "bond" in iface_obj.description.lower() or cur.lower().startswith("bond"):
+            return cur
+        if len(iface_obj.bridge_ports) == 1:
+            cur = iface_obj.bridge_ports[0].split(".", 1)[0]
+        else:
+            return cur
+    return cur
+
+
 def build_topology_snapshot(
     site: SiteConfig,
     collected_devices: list[DeviceFactSheet],
     saved_positions: dict[str, NodePosition] | None = None,
 ) -> TopologySnapshot:
     """Correlate raw device facts into a unified L1/L2/VLAN/L3 TopologySnapshot."""
+    # Separate primary devices from discovered virtualization guests so we can deduplicate
+    # any guest (e.g., virtualized firewall/router) that is already an inventoried device.
+    primary_devices = [
+        d for d in collected_devices if d.role not in (DeviceRole.VM, DeviceRole.CONTAINER)
+    ]
+    guest_devices = [
+        d for d in collected_devices if d.role in (DeviceRole.VM, DeviceRole.CONTAINER)
+    ]
+
+    primary_by_mac: dict[str, DeviceFactSheet] = {}
+    primary_by_ip: dict[str, DeviceFactSheet] = {}
+    for d in primary_devices:
+        if d.management_ip and d.management_ip != "unknown":
+            primary_by_ip[d.management_ip.strip()] = d
+        for iface in d.interfaces:
+            if iface.mac_address:
+                primary_by_mac[iface.mac_address.lower()] = d
+            for cidr in iface.ip_addresses:
+                ip_only = cidr.split("/", 1)[0]
+                if ip_only:
+                    primary_by_ip[ip_only] = d
+
+    # Track virtual bridge attachments for deduplicated managed devices (e.g., virtualized OPNsense)
+    hosted_managed_links: list[tuple[str, str, str, str, InterfaceInfo]] = []
+    deduped_devices: list[DeviceFactSheet] = list(primary_devices)
+
+    for guest in guest_devices:
+        matched_primary: DeviceFactSheet | None = None
+        for iface in guest.interfaces:
+            if iface.mac_address and iface.mac_address.lower() in primary_by_mac:
+                matched_primary = primary_by_mac[iface.mac_address.lower()]
+                break
+        if matched_primary is None and guest.management_ip and guest.management_ip != "unknown":
+            matched_primary = primary_by_ip.get(guest.management_ip.strip())
+
+        if matched_primary is not None:
+            # Attach virtualization metadata to the inventoried device without duplicating the node
+            if guest.parent_device_id and not matched_primary.parent_device_id:
+                matched_primary.parent_device_id = guest.parent_device_id
+                matched_primary.vmid = guest.vmid
+                matched_primary.guest_type = guest.guest_type
+            if guest.parent_device_id:
+                for g_if in guest.interfaces:
+                    if not g_if.parent_bridge:
+                        continue
+                    # Match guest vNIC back to the managed device's interface name by MAC if possible
+                    target_if_name = g_if.name
+                    if g_if.mac_address:
+                        for m_if in matched_primary.interfaces:
+                            if m_if.mac_address and m_if.mac_address.lower() == g_if.mac_address.lower():
+                                target_if_name = m_if.name
+                                break
+                    hosted_managed_links.append(
+                        (guest.parent_device_id, g_if.parent_bridge, matched_primary.id, target_if_name, g_if)
+                    )
+            continue
+
+        deduped_devices.append(guest)
+
+    collected_devices = deduped_devices
     devices_by_id: dict[str, DeviceFactSheet] = {d.id: d for d in collected_devices}
     # Apply manual ha_group overrides from site YAML if driver didn't detect one
     for target in site.devices:
@@ -91,25 +172,56 @@ def build_topology_snapshot(
     # Map every device's L3 IP addresses -> (device_id, parent_physical_interface_name)
     ip_to_device_iface: dict[str, tuple[str, str]] = {}
 
-    def _parent_phys_iface(iface_name: str) -> str:
+    def _parent_phys_iface(dev: DeviceFactSheet, iface_name: str) -> str:
         # Convert subinterfaces like "X20:V516" or "igb0.20" to their parent physical port
         if ":V" in iface_name:
-            return iface_name.split(":V", 1)[0]
-        if "." in iface_name and not _is_virtual_interface(iface_name):
-            return iface_name.split(".", 1)[0]
-        return iface_name
+            base = iface_name.split(":V", 1)[0]
+        elif "." in iface_name and not _is_virtual_interface(iface_name):
+            base = iface_name.split(".", 1)[0]
+        else:
+            base = iface_name
+        if dev.role == DeviceRole.HYPERVISOR:
+            return _resolve_uplink_interface(dev, base)
+        return base
 
-    for dev in collected_devices:
+    # Register primary devices first so their MACs/IPs take precedence over guest MAC forwarding
+    for dev in primary_devices:
         host_lookup[_norm_host(dev.hostname)] = dev.id
         host_lookup[_norm_host(dev.id)] = dev.id
         for iface in dev.interfaces:
             if iface.mac_address and not _is_virtual_interface(iface.name):
-                mac_to_device_iface[iface.mac_address.lower()] = (dev.id, iface.name)
+                mac_to_device_iface[iface.mac_address.lower()] = (
+                    dev.id,
+                    _parent_phys_iface(dev, iface.name),
+                )
             for cidr in iface.ip_addresses:
                 ip_only = cidr.split("/", 1)[0]
-                parent_if = _parent_phys_iface(iface.name)
+                parent_if = _parent_phys_iface(dev, iface.name)
                 if ip_only and not _is_virtual_interface(parent_if):
                     ip_to_device_iface[ip_only] = (dev.id, parent_if)
+
+    # Register guest MACs against their hosting hypervisor's uplink so switch FDB tables
+    # infer physical switch <-> hypervisor uplinks (never bypassing the hypervisor to the VM).
+    for dev in collected_devices:
+        if dev.role not in (DeviceRole.VM, DeviceRole.CONTAINER):
+            continue
+        host_lookup[_norm_host(dev.hostname)] = dev.id
+        host_lookup[_norm_host(dev.id)] = dev.id
+        parent_dev = devices_by_id.get(dev.parent_device_id) if dev.parent_device_id else None
+        if parent_dev is None:
+            continue
+        for iface in dev.interfaces:
+            if not iface.mac_address:
+                continue
+            mac_lower = iface.mac_address.lower()
+            if mac_lower in mac_to_device_iface:
+                continue
+            uplink_if = (
+                _resolve_uplink_interface(parent_dev, iface.parent_bridge)
+                if iface.parent_bridge
+                else "vmbr0"
+            )
+            mac_to_device_iface[mac_lower] = (parent_dev.id, uplink_if)
 
     # Cross-correlate ARP tables across all devices to learn MACs of non-LLDP firewalls/routers
     # (e.g., if a switch ARP entry resolves firewall IP 10.0.10.1 -> 00:00:5e:00:53:01)
@@ -168,7 +280,13 @@ def build_topology_snapshot(
         target_only: list[int] = []
         pruned: set[int] = set()
 
-        if src_vlans and dst_vlans:
+        if link_type == LinkType.VIRTUAL:
+            # Virtual bridge -> guest vNIC links carry only the guest's assigned VLAN(s);
+            # a subset of the bridge's allowed VLANs is normal, not a trunk mismatch.
+            guest_vlans = dst_vlans if (dst_dev and dst_dev.parent_device_id == src_id) else src_vlans
+            common_vlans = sorted(guest_vlans or (src_vlans | dst_vlans))
+            mismatch = []
+        elif src_vlans and dst_vlans:
             common_vlans = sorted(src_vlans | dst_vlans)
             src_only_raw = src_vlans - dst_vlans
             dst_only_raw = dst_vlans - src_vlans
@@ -291,7 +409,16 @@ def build_topology_snapshot(
             port_remote_hits[mac_entry.interface][remote_id] = remote_if
 
         for local_if, remotes in port_remote_hits.items():
-            # If multiple managed devices are seen on the same port, it's a transit uplink, not direct
+            # If a hypervisor and one or more hosted managed devices (e.g., virtualized firewall)
+            # share the same physical switch port, collapse the hosted children onto their hypervisor.
+            if len(remotes) > 1:
+                reduced = dict(remotes)
+                for rid in list(reduced.keys()):
+                    rdev = devices_by_id.get(rid)
+                    if rdev and rdev.parent_device_id and rdev.parent_device_id in reduced:
+                        reduced.pop(rid, None)
+                remotes = reduced
+            # If multiple independent managed devices are seen on the same port, it's a transit uplink
             if len(remotes) != 1:
                 continue
             remote_id, remote_if = next(iter(remotes.items()))
@@ -315,6 +442,46 @@ def build_topology_snapshot(
             link_type=LinkType.INFERRED_MAC,
         )
         connected_pairs.add(pair)
+
+    # 2b. Stitch virtual links between Proxmox hypervisor bridges and their VMs / LXCs
+    for dev in collected_devices:
+        if not dev.parent_device_id or dev.parent_device_id not in devices_by_id:
+            continue
+        if dev.role not in (DeviceRole.VM, DeviceRole.CONTAINER):
+            continue
+        emitted_guest_link = False
+        for iface in dev.interfaces:
+            if not iface.parent_bridge:
+                continue
+            _add_raw_edge(
+                dev.parent_device_id,
+                iface.parent_bridge,
+                dev.id,
+                iface.name,
+                discovery_source="proxmox",
+                link_type=LinkType.VIRTUAL,
+            )
+            emitted_guest_link = True
+        if not emitted_guest_link:
+            _add_raw_edge(
+                dev.parent_device_id,
+                "virtual",
+                dev.id,
+                "nic0",
+                discovery_source="proxmox",
+                link_type=LinkType.VIRTUAL,
+            )
+
+    for parent_id, bridge_name, managed_id, managed_if, _g_if in hosted_managed_links:
+        if parent_id in devices_by_id and managed_id in devices_by_id:
+            _add_raw_edge(
+                parent_id,
+                bridge_name,
+                managed_id,
+                managed_if,
+                discovery_source="proxmox",
+                link_type=LinkType.VIRTUAL,
+            )
 
     # 3. Collapse LAG members between the same pair of devices into clean LAG edges
     lag_buckets: dict[tuple[str, str, str | None, str | None], list[dict]] = defaultdict(list)
@@ -410,7 +577,12 @@ def build_topology_snapshot(
         members_sorted = sorted(members, key=lambda d: d.hostname.lower())
         member_ids = [d.id for d in members_sorted]
         member_set = set(member_ids)
-        protocol = "mlag" if gid.startswith("mlag:") else "ha"
+        if gid.startswith("mlag:"):
+            protocol = "mlag"
+        elif gid.startswith("pve:"):
+            protocol = "pve"
+        else:
+            protocol = "ha"
         display_name = gid.split(":", 1)[1] if ":" in gid else gid
         states = [(d.ha_state or "active").lower() for d in members_sorted]
         if all(s in ("active", "configured") for s in states):

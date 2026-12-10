@@ -62,12 +62,25 @@ const speedLabel = computed(() => {
   if (link.link_type === 'inferred_mac') {
     return `${speedText} (MAC)`.trim()
   }
+  if (link.link_type === 'virtual') {
+    const bridgeLabel = /^vmbr|^ovs/i.test(link.target_interface)
+      ? link.target_interface
+      : link.source_interface
+    const vlanPart =
+      link.vlans.length === 1
+        ? ` · V${link.vlans[0]}`
+        : link.vlans.length > 1
+          ? ` · ${link.vlans.length}V`
+          : ''
+    return `${bridgeLabel}${vlanPart}`
+  }
   return speedText || link.source_interface
 })
 
 const hasMismatch = computed(() => (props.data?.link.vlan_mismatch.length ?? 0) > 0)
 
 const speedColor = computed(() => {
+  if (props.data?.link.link_type === 'virtual') return '#a78bfa'
   const speed = props.data?.link.speed_mbps ?? 0
   if (speed >= 100000) return '#6366f1' // 100G+ core / MLAG (indigo)
   if (speed >= 10000) return '#14b8a6' // 10G–40G uplink/access (teal)
@@ -103,13 +116,23 @@ const edgeStyle = computed(() => {
   return {
     stroke,
     strokeWidth,
-    strokeDasharray: link?.link_type === 'inferred_mac' ? '6 4' : undefined,
+    strokeDasharray:
+      link?.link_type === 'inferred_mac'
+        ? '6 4'
+        : link?.link_type === 'virtual'
+          ? '3 4'
+          : undefined,
     opacity: dimmed ? 0.14 : 1,
     transition: 'opacity 0.15s ease, stroke-width 0.15s ease',
   }
 })
 
 const showPortDetail = computed(() => props.data?.selected || props.data?.focused)
+
+const showBadge = computed(() => {
+  if (props.data?.link.link_type !== 'virtual') return true
+  return Boolean(props.data?.selected || props.data?.focused || props.data?.highlighted)
+})
 
 function shortPort(name: string): string {
   return name.replace(/^Ethernet/i, 'Et').replace(/^Port-Channel/i, 'Po')
@@ -118,7 +141,7 @@ function shortPort(name: string): string {
 
 <template>
   <BaseEdge :id="id" :path="path[0]" :style="edgeStyle" />
-  <EdgeLabelRenderer>
+  <EdgeLabelRenderer v-if="showBadge">
     <div
       class="edge-badge"
       :class="{

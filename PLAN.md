@@ -64,12 +64,12 @@ Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus 
 
 ---
 
-## Phase 1.6 — Edge Devices & Virtualization Layer
+## Phase 1.6 — Edge Devices & Virtualization Layer ✅
 
-- [ ] **Proxmox VE Read-Only Driver (`proxmox`):**
-  - [ ] Poll Proxmox API token (read-only `PVEAuditor` role) for cluster nodes, physical NICs/bonds, VLAN-aware Linux/OVS bridges, and QEMU VMs / LXC containers
-- [ ] **Collapsible / Toggleable Edge Layer in UI:**
-  - [ ] Toggle to show/hide hypervisors & guests without cluttering the core network view (leveraging the spread-handle high-fanout layout)
+- [x] **Proxmox VE Read-Only Driver (`proxmox`):**
+  - [x] Poll Proxmox API token (read-only `PVEAuditor` role) for cluster nodes, physical NICs/bonds, VLAN-aware Linux/OVS bridges, and QEMU VMs / LXC containers
+- [x] **Collapsible / Toggleable Edge Layer in UI:**
+  - [x] Toggle to show/hide hypervisors & guests without cluttering the core network view, with Top-Down / Left-to-Right layout switching and spined child packing
 
 ---
 

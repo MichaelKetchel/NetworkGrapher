@@ -12,6 +12,7 @@ import {
   NODE_WIDTH,
   computeAutoLayout,
   computeNodeRanks,
+  identifyPackedLeafGroups,
 } from '../composables/useAutoLayout'
 import { useTopologyStore } from '../stores/topology'
 import type { HaGroupInfo, NodePosition } from '../types/topology'
@@ -28,24 +29,34 @@ const nodes = shallowRef<Node[]>([])
 const edges = shallowRef<Edge[]>([])
 const hoveredNodeId = ref<string | null>(null)
 const hoveredEdgeId = ref<string | null>(null)
+const livePositions = ref<Record<string, NodePosition>>({})
 
-async function rebuildGraph(forceAutoLayout = false) {
+watch(
+  () => store.snapshot,
+  () => {
+    livePositions.value = {}
+  }
+)
+
+async function rebuildGraph(forceAutoLayout = false, persistLayout = true) {
   const snap = store.snapshot
   const devices = store.visibleDevices
   const links = store.visibleLinks
   const haGroups = snap?.ha_groups ?? []
+  const direction = store.layoutDirection === 'LR' ? 'LR' : 'TB'
   if (!snap || devices.length === 0) {
     nodes.value = []
     edges.value = []
     return
   }
 
-  let positions: Record<string, NodePosition> = { ...snap.positions }
+  let positions: Record<string, NodePosition> = { ...snap.positions, ...livePositions.value }
   const missingPositions = devices.some((d) => !positions[d.id])
 
   if (forceAutoLayout || missingPositions) {
-    positions = await computeAutoLayout(devices, links, haGroups)
-    if (forceAutoLayout) {
+    positions = await computeAutoLayout(devices, links, haGroups, direction)
+    livePositions.value = { ...positions }
+    if (forceAutoLayout && persistLayout) {
       await store.persistPositions(positions)
     }
   }
@@ -60,6 +71,13 @@ async function rebuildGraph(forceAutoLayout = false) {
   })
 
   const ranks = computeNodeRanks(devices, links, haGroups)
+  const packedByParent = identifyPackedLeafGroups(devices, links, haGroups, ranks)
+  const packedChildParent = new Map<string, { parentId: string; siblingCount: number }>()
+  for (const [parentId, children] of packedByParent.entries()) {
+    for (const child of children) {
+      packedChildParent.set(child.id, { parentId, siblingCount: children.length })
+    }
+  }
   const hlDevices = store.highlightedDeviceIds
   const hlLinks = store.highlightedLinkIds
 
@@ -104,13 +122,25 @@ async function rebuildGraph(forceAutoLayout = false) {
 
     let visualSource = link.source_id
     let visualTarget = link.target_id
-    let sourceSide: HandleSide = 'bottom'
-    let targetSide: HandleSide = 'top'
+    let sourceSide: HandleSide = direction === 'LR' ? 'right' : 'bottom'
+    let targetSide: HandleSide = direction === 'LR' ? 'left' : 'top'
     let sourcePortLabel = link.source_interface
     let targetPortLabel = link.target_interface
 
     if (srcRank === dstRank) {
-      if (srcPos.x <= dstPos.x) {
+      if (direction === 'LR') {
+        if (srcPos.y <= dstPos.y) {
+          sourceSide = 'bottom'
+          targetSide = 'top'
+        } else {
+          visualSource = link.target_id
+          visualTarget = link.source_id
+          sourceSide = 'bottom'
+          targetSide = 'top'
+          sourcePortLabel = link.target_interface
+          targetPortLabel = link.source_interface
+        }
+      } else if (srcPos.x <= dstPos.x) {
         sourceSide = 'right'
         targetSide = 'left'
       } else {
@@ -126,6 +156,28 @@ async function rebuildGraph(forceAutoLayout = false) {
       visualTarget = link.source_id
       sourcePortLabel = link.target_interface
       targetPortLabel = link.source_interface
+    }
+
+    // Orient packed leaf-child links cleanly into their vertical (TB) or horizontal (LR) spine
+    const packedMeta = packedChildParent.get(visualTarget)
+    if (packedMeta && packedMeta.parentId === visualSource) {
+      const pPos = absPositions[visualSource] ?? { x: 0, y: 0 }
+      const cPos = absPositions[visualTarget] ?? { x: 0, y: 0 }
+      if (direction === 'LR') {
+        sourceSide = 'right'
+        if (packedMeta.siblingCount <= 4) {
+          targetSide = 'left'
+        } else {
+          const pCenterY = pPos.y + NODE_HEIGHT / 2
+          const cCenterY = cPos.y + NODE_HEIGHT / 2
+          targetSide = cCenterY < pCenterY ? 'bottom' : 'top'
+        }
+      } else {
+        sourceSide = 'bottom'
+        const pCenterX = pPos.x + NODE_WIDTH / 2
+        const cCenterX = cPos.x + NODE_WIDTH / 2
+        targetSide = cCenterX < pCenterX ? 'right' : 'left'
+      }
     }
 
     return {
@@ -282,6 +334,7 @@ async function rebuildGraph(forceAutoLayout = false) {
         highlighted: isHighlighted,
         dimmed: isDimmed,
         handleCounts: handleCountsByDevice[device.id],
+        hostedGuestCount: (store.hostedGuestsByDevice[device.id] ?? []).length,
       },
     }
   })
@@ -302,7 +355,8 @@ async function rebuildGraph(forceAutoLayout = false) {
     // inner cables drop deeper so parallel trunk bundles never cross each other.
     const slotInfo = sourceSlotMeta[idx] ?? { slotIdx: 0, total: 1 }
     const distFromEdge = Math.min(slotInfo.slotIdx, slotInfo.total - 1 - slotInfo.slotIdx)
-    const staggerOffset = 22 + distFromEdge * 18
+    const isPackedEdge = Boolean(packedChildParent.get(ol.visualTarget)?.parentId === ol.visualSource)
+    const staggerOffset = isPackedEdge ? 18 : 22 + distFromEdge * 18
 
     return {
       id: link.id,
@@ -351,9 +405,25 @@ watch(
 )
 
 watch(
+  () => store.layoutDirection,
+  () => {
+    void rebuildGraph(true)
+  }
+)
+
+watch(
   () => [store.hideUnnamedEndpoints, store.hiddenNodeIds.join(',')],
   () => {
     void rebuildGraph(true)
+  }
+)
+
+watch(
+  () => [store.showHypervisors, store.showGuests],
+  async () => {
+    await rebuildGraph(true, false)
+    await nextTick()
+    fitView({ padding: 0.16, duration: 250 })
   }
 )
 
@@ -397,6 +467,7 @@ async function handleNodeDragStop({ node }: { node: Node }) {
   }
 
   if (Object.keys(updates).length > 0) {
+    livePositions.value = { ...livePositions.value, ...updates }
     await store.persistPositions(updates)
     await rebuildGraph(false)
   }
@@ -466,6 +537,9 @@ defineExpose({
       <span class="legend-item"><span class="swatch" style="background: #64748b" /> 1G</span>
       <span class="legend-item"><span class="swatch" style="background: #f59e0b" /> VLAN mismatch</span>
       <span class="legend-item"><span class="swatch swatch-dash" /> MAC-inferred</span>
+      <span v-if="store.hypervisorCount > 0" class="legend-item">
+        <span class="swatch swatch-virtual" /> Virtual bridge
+      </span>
     </div>
 
     <div v-if="store.snapshot && store.snapshot.devices.length === 0" class="empty-overlay">
@@ -524,6 +598,16 @@ defineExpose({
     #94a3b8 4px,
     transparent 4px,
     transparent 7px
+  );
+}
+
+.swatch-virtual {
+  background: repeating-linear-gradient(
+    to right,
+    #a78bfa 0,
+    #a78bfa 3px,
+    transparent 3px,
+    transparent 6px
   );
 }
 
