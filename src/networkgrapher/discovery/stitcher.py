@@ -295,16 +295,40 @@ def build_topology_snapshot(
             src_defined = defined_vlans_by_dev.get(src_id, set())
             dst_defined = defined_vlans_by_dev.get(dst_id, set())
 
+            src_is_l3_untagged = bool(
+                src_dev
+                and src_dev.role in (DeviceRole.FIREWALL, DeviceRole.ROUTER, DeviceRole.HYPERVISOR)
+                and src_obj
+                and src_obj.access_vlan is None
+                and bool(src_obj.ip_addresses)
+            )
+            dst_is_l3_untagged = bool(
+                dst_dev
+                and dst_dev.role in (DeviceRole.FIREWALL, DeviceRole.ROUTER, DeviceRole.HYPERVISOR)
+                and dst_obj
+                and dst_obj.access_vlan is None
+                and bool(dst_obj.ip_addresses)
+            )
+            src_is_hypervisor = bool(src_dev and src_dev.role == DeviceRole.HYPERVISOR)
+            dst_is_hypervisor = bool(dst_dev and dst_dev.role == DeviceRole.HYPERVISOR)
+
             for vid in sorted(src_only_raw):
+                # Untagged native VLAN 1 on a switch trunk connecting to a router/firewall/hypervisor
+                # parent interface with an untagged L3 IP (no explicit PVID) is normal, not a mismatch.
+                if vid == 1 and src_obj and src_obj.access_vlan == 1 and dst_is_l3_untagged:
+                    continue
                 # If source allows ALL VLANs and destination doesn't even define this VLAN,
-                # it's normal trunk pruning rather than an asymmetric config error.
-                if src_all and vid not in dst_defined:
+                # or if source is a switch offering extra VLANs to a hypervisor that currently has
+                # no guests tagged with them, treat as normal pruning rather than an error.
+                if (src_all and vid not in dst_defined) or (dst_is_hypervisor and not src_is_hypervisor):
                     pruned.add(vid)
                 else:
                     source_only.append(vid)
 
             for vid in sorted(dst_only_raw):
-                if dst_all and vid not in src_defined:
+                if vid == 1 and dst_obj and dst_obj.access_vlan == 1 and src_is_l3_untagged:
+                    continue
+                if (dst_all and vid not in src_defined) or (src_is_hypervisor and not dst_is_hypervisor):
                     pruned.add(vid)
                 else:
                     target_only.append(vid)

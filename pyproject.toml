@@ -22,8 +22,19 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+]
+
 [project.scripts]
 networkgrapher = "networkgrapher.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/networkgrapher"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

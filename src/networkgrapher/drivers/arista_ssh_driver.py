@@ -36,9 +36,10 @@ def _normalize_mac(raw: str | None) -> str | None:
     m = _HEX_MAC_DOT.match(s)
     if m:
         joined = "".join(m.groups())
-        return ":".join(joined[i : i + 2] for i in range(0, 12, 2))
+        mac = ":".join(joined[i : i + 2] for i in range(0, 12, 2))
+        return None if mac == "00:00:00:00:00:00" else mac
     if re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", s):
-        return s
+        return None if s == "00:00:00:00:00:00" else s
     return None
 
 

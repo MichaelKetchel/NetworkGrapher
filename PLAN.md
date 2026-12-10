@@ -56,11 +56,11 @@ Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus 
 - [x] **TP-Link & TRENDnet Driver Support:**
   - [x] `tplink_ssh` — Read-only TP-Link JetStream / Omada SSH driver (interfaces, VLANs, switchports, live PoE watts, MAC table, LLDP)
   - [x] `trendnet_ssh` — Read-only TRENDnet managed switch SSH driver (interfaces, VLANs, LAGs, LLDP, MAC table, SVI IPs)
-- [ ] **Small UI & Stitcher Polish:**
-  - [ ] Surface collected PoE wattage totals/per-port draw in `DeviceNode.vue` and `InspectorPanel.vue`
-  - [ ] Handle untagged native VLAN `1` on router parent trunk interfaces without flagging a false mismatch warning
-- [ ] **Automated Test Suite (`pytest`):**
-  - [ ] Unit tests for `stitcher.py` (VLAN directional diffs, `ALL` pruning, LAG collapsing, MAC inference, HA groups) and driver parsers using captured sanitized fixtures
+- [x] **Small UI & Stitcher Polish:**
+  - [x] Surface collected PoE wattage totals/per-port draw in `DeviceNode.vue` and `InspectorPanel.vue`
+  - [x] Handle untagged native VLAN `1` on router parent trunk interfaces and switch-to-hypervisor unused VLAN pruning without flagging false mismatch warnings
+- [x] **Automated Test Suite (`pytest`):**
+  - [x] Unit tests for `stitcher.py` (VLAN directional diffs, `ALL` pruning, native VLAN 1, LAG collapsing, MAC inference, HA/PVE groups), driver parsers using sanitized fixtures, and SQLite per-site isolation
 
 ---
 
