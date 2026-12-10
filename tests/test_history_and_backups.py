@@ -323,3 +323,63 @@ def test_volatile_clock_and_opnsense_statistics_stripped_from_backups():
     )
     assert ov_a == ov_b
     assert "statistics" not in ov_a[0]
+
+
+def test_discovery_unsaved_config_warning_and_fresher_discovery_clears_stale_backup(tmp_path: Path):
+    from datetime import datetime, timedelta, timezone
+    from networkgrapher.discovery.stitcher import build_topology_snapshot
+    from networkgrapher.models.site import SiteConfig
+
+    store = TopologyStore(tmp_path / "discover_unsaved.db")
+    t0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(minutes=5)
+
+    # 1. Older backup recorded unsaved changes at t0
+    store.save_config_backup(
+        site_id="lab",
+        device_id="sw-1",
+        hostname="sw-1",
+        driver_used="ruckus_icx:backup_ro",
+        config_text="ver 1\nvlan 10\nend\n",
+        startup_config_text="ver 1\nend\n",
+        has_unsaved_changes=True,
+        collected_at=t0,
+    )
+
+    # 2. Fresher discovery at t1 detects unsaved=True directly -> emits warning
+    snap_unsaved = build_topology_snapshot(
+        SiteConfig(id="lab", name="Lab"),
+        [
+            DeviceFactSheet(
+                id="sw-1",
+                hostname="sw-1",
+                management_ip="10.0.10.2",
+                driver_used="ruckus_icx:ssh",
+                role=DeviceRole.CORE_SWITCH,
+                has_unsaved_config=True,
+            )
+        ],
+    )
+    assert any("Unsaved running configuration" in w for w in snap_unsaved.devices[0].warnings)
+    assert any("Unsaved config on sw-1" in w for w in snap_unsaved.warnings)
+
+    # 3. Fresher discovery at t1 confirms config is now saved (has_unsaved_config=False) -> clears warning even without a new backup
+    snap_saved = build_topology_snapshot(
+        SiteConfig(id="lab", name="Lab"),
+        [
+            DeviceFactSheet(
+                id="sw-1",
+                hostname="sw-1",
+                management_ip="10.0.10.2",
+                driver_used="ruckus_icx:ssh",
+                role=DeviceRole.CORE_SWITCH,
+                has_unsaved_config=False,
+            )
+        ],
+    )
+    snap_saved.collected_at = t1
+    store.save_snapshot(snap_saved)
+    loaded = store.get_latest_snapshot("lab")
+    assert loaded is not None
+    assert loaded.devices[0].warnings == []
+    assert loaded.warnings == []

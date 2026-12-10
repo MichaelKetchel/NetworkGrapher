@@ -81,7 +81,9 @@ Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus 
 - [x] **Running-Config Backups:** Read-only `show running-config` / `show current running-config` / OPNsense XML or JSON export / Proxmox node+guest JSON export stored per site in SQLite with SHA-256 change detection
 - [x] **Config Diff Viewer:** Side-by-side and unified diff modal between any two historical backup revisions in the UI, plus config download
 - [x] **Topology Drift Alerts:** Compare any two persisted `TopologySnapshot` runs (defaults to latest vs. previous) to surface new/missing devices & links, speed downgrades (e.g., 10G → 1G), LAG member drops, VM migrations, new/resolved VLAN mismatches, and HA/MLAG state degradation
-- [ ] **Future Read-Only Telemetry Expansion:** Port packet/traffic/error counters, observed downstream MACs/IPs per port, and optional Git repo backup export
+- [ ] **Future Read-Only Telemetry & Containerization:**
+  - [ ] Port packet/traffic/error counters and observed downstream MACs/IPs per port
+  - [ ] Docker container packaging (`Dockerfile` / `compose.yaml`) with scheduled background discovery & config backups + optional Git repo backup export
 
 ---
 

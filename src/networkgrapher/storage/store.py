@@ -133,21 +133,40 @@ class TopologyStore:
         return snapshot
 
     def _attach_unsaved_warnings(self, site_id: str, snapshot: TopologySnapshot) -> TopologySnapshot:
-        """Overlay active unsaved-config warnings from the latest backups onto a snapshot."""
-        unsaved = self.get_latest_unsaved_devices(site_id)
-        if not unsaved:
+        """Reconcile unsaved-config warnings between snapshot discovery and latest config backups."""
+        latest_backups = self.get_latest_backup_unsaved_status(site_id)
+        if not latest_backups:
             return snapshot
+
+        snap_ts = snapshot.collected_at.isoformat()
         for dev in snapshot.devices:
-            hit = unsaved.get(dev.id)
+            hit = latest_backups.get(dev.id)
             if not hit:
                 continue
-            backup_id, _ = hit
-            dev_msg = f"Unsaved running configuration differs from startup/flash config (backup #{backup_id})"
-            if dev_msg not in dev.warnings:
-                dev.warnings.append(dev_msg)
-            site_msg = f"Unsaved config on {dev.hostname} — running config differs from startup/flash (backup #{backup_id})"
-            if site_msg not in snapshot.warnings:
-                snapshot.warnings.append(site_msg)
+            backup_id, backup_unsaved, backup_ts = hit
+            backup_is_newer = backup_ts >= snap_ts
+
+            if dev.has_unsaved_config is not None and not backup_is_newer:
+                # Discovery ran more recently than the last backup; trust discovery's live result
+                continue
+
+            if backup_unsaved is True:
+                dev.has_unsaved_config = True
+                if not any("Unsaved running configuration" in w for w in dev.warnings):
+                    dev.warnings.append(
+                        f"Unsaved running configuration differs from startup/flash config (backup #{backup_id})"
+                    )
+                if not any(f"Unsaved config on {dev.hostname}" in w for w in snapshot.warnings):
+                    snapshot.warnings.append(
+                        f"Unsaved config on {dev.hostname} — running config differs from startup/flash (backup #{backup_id})"
+                    )
+            elif backup_unsaved is False and backup_is_newer:
+                # Newer backup confirmed the config was saved to flash; clear any stale discovery warning
+                dev.has_unsaved_config = False
+                dev.warnings = [w for w in dev.warnings if "Unsaved running configuration" not in w]
+                snapshot.warnings = [
+                    w for w in snapshot.warnings if f"Unsaved config on {dev.hostname}" not in w
+                ]
         return snapshot
 
     def get_latest_snapshot_with_id(self, site_id: str) -> tuple[int, TopologySnapshot] | None:
@@ -322,6 +341,34 @@ class TopologyStore:
             format=fmt,
             error=error,
         )
+
+    def get_latest_backup_unsaved_status(
+        self, site_id: str
+    ) -> dict[str, tuple[int, bool | None, str]]:
+        """Return `{device_id: (backup_id, has_unsaved_changes, collected_at)}` for latest valid backups."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT b.device_id, b.id, b.has_unsaved_changes, b.collected_at
+                FROM config_backups b
+                INNER JOIN (
+                    SELECT device_id, MAX(id) AS max_id
+                    FROM config_backups
+                    WHERE site_id = ? AND error IS NULL
+                    GROUP BY device_id
+                ) latest ON b.id = latest.max_id
+                WHERE b.has_unsaved_changes IS NOT NULL
+                """,
+                (site_id,),
+            ).fetchall()
+        return {
+            str(r["device_id"]): (
+                int(r["id"]),
+                bool(r["has_unsaved_changes"]),
+                str(r["collected_at"]),
+            )
+            for r in rows
+        }
 
     def get_latest_unsaved_devices(self, site_id: str) -> dict[str, tuple[int, str]]:
         """Return `{device_id: (backup_id, hostname)}` for devices whose latest backup has unsaved config."""

@@ -9,6 +9,7 @@ from collections import defaultdict
 
 from netmiko import ConnectHandler
 
+from networkgrapher.backup.collector import compare_running_vs_startup
 from networkgrapher.config import settings
 from networkgrapher.models.site import DeviceTarget
 from networkgrapher.models.topology import (
@@ -157,6 +158,9 @@ def _collect_ruckus_icx_sync(target: DeviceTarget) -> DeviceFactSheet:
         mac_out = _show("show mac-address")
         arp_out = _show("show arp")
         ip_out = _show("show ip")
+        run_cfg = _show("show running-config")
+        startup_cfg = _show("show configuration")
+        has_unsaved_config = compare_running_vs_startup(run_cfg, startup_cfg)
 
     # 1. Hostname & version facts
     raw_host = re.sub(r"^(?:SSH|telnet)@", "", prompt, flags=re.IGNORECASE).rstrip("#>").strip()
@@ -382,6 +386,7 @@ def _collect_ruckus_icx_sync(target: DeviceTarget) -> DeviceFactSheet:
         serial_number=serial_number,
         uptime_seconds=uptime_seconds,
         ha_group_id=target.ha_group,
+        has_unsaved_config=has_unsaved_config,
         capabilities=["read_only_discovery", "ruckus_icx_ssh"],
         interfaces=list(ifaces.values()),
         lldp_neighbors=lldp_neighbors,

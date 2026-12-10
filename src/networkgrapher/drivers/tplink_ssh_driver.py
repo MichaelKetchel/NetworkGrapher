@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections import Counter, defaultdict
 
 from netmiko import ConnectHandler
 
+from networkgrapher.backup.collector import compare_running_vs_startup
 from networkgrapher.config import settings
 from networkgrapher.models.site import DeviceTarget
 from networkgrapher.models.topology import (
@@ -148,6 +150,46 @@ def _collect_tplink_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         poe_out = _show("show power inline information interface")
         lldp_out = _show("show lldp neighbor-information")
         mac_out = _show("show mac address-table dynamic")
+
+        # Best-effort unsaved-config check in the same read-only SSH session
+        def _read_tplink_cfg(cmd: str) -> str:
+            prompt_pat = (
+                rf"{re.escape(conn.base_prompt)}[ \t]*#"
+                if conn.base_prompt
+                else r"[^\r\n!#]+#"
+            )
+            expect_pat = rf"(?m)^end[ \t]*[\r\n]+{prompt_pat}"
+            for _ in range(2):
+                time.sleep(0.25)
+                conn.clear_buffer()
+                try:
+                    raw = conn.send_command(
+                        cmd,
+                        expect_string=expect_pat,
+                        read_timeout=35,
+                        cmd_verify=False,
+                        strip_prompt=True,
+                        strip_command=True,
+                    )
+                except Exception:  # noqa: BLE001
+                    time.sleep(0.8)
+                    conn.clear_buffer()
+                    continue
+                lines = raw.strip().splitlines()
+                if lines and re.match(rf"^{prompt_pat}\s*$", lines[-1].strip()):
+                    lines.pop()
+                if lines and cmd.lower() in lines[0].lower():
+                    lines.pop(0)
+                body = "\n".join(lines).strip()
+                if body.startswith("!") and lines and lines[-1].strip().lower() == "end":
+                    return body
+                time.sleep(0.8)
+                conn.clear_buffer()
+            return ""
+
+        run_cfg = _read_tplink_cfg("show running-config")
+        startup_cfg = _read_tplink_cfg("show startup-config") if run_cfg else ""
+        has_unsaved_config = compare_running_vs_startup(run_cfg, startup_cfg)
 
     # 1. System metadata
     def _sys_field(label: str) -> str:
@@ -361,6 +403,7 @@ def _collect_tplink_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         serial_number=serial_number,
         uptime_seconds=uptime_seconds,
         ha_group_id=target.ha_group,
+        has_unsaved_config=has_unsaved_config,
         capabilities=["read_only_discovery", "tplink_jetstream_ssh"],
         interfaces=list(ifaces.values()),
         lldp_neighbors=lldp_neighbors,

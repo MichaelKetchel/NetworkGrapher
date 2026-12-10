@@ -707,6 +707,15 @@ def build_topology_snapshot(
         for vid in sorted(vlan_devices.keys())
     ]
 
+    for dev in devices_by_id.values():
+        if dev.has_unsaved_config is True:
+            dev_msg = "Unsaved running configuration differs from startup/flash config"
+            if dev_msg not in dev.warnings:
+                dev.warnings.append(dev_msg)
+            site_msg = f"Unsaved config on {dev.hostname} — running config differs from startup/flash"
+            if site_msg not in warnings:
+                warnings.append(site_msg)
+
     return TopologySnapshot(
         site_id=site.id,
         site_name=site.name,

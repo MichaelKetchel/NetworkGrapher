@@ -123,6 +123,7 @@ class DeviceFactSheet(BaseModel):
     parent_device_id: str | None = None
     vmid: int | None = None
     guest_type: str | None = None
+    has_unsaved_config: bool | None = None
     capabilities: list[str] = Field(default_factory=lambda: ["read_only_discovery"])
     interfaces: list[InterfaceInfo] = Field(default_factory=list)
     lldp_neighbors: list[LldpNeighbor] = Field(default_factory=list)

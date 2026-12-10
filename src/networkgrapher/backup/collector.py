@@ -107,6 +107,28 @@ def normalize_for_unsaved_compare(config_text: str) -> str:
     return "\n".join(kept)
 
 
+def compare_running_vs_startup(running_raw: str, startup_raw: str) -> bool | None:
+    """Return True if running differs from startup/flash, False if saved, or None if invalid/truncated."""
+    cleaned = _clean_cli_config(running_raw)
+    startup_cleaned = _clean_cli_config(startup_raw)
+    if not cleaned or not startup_cleaned:
+        return None
+    for low in (cleaned.lower(), startup_cleaned.lower()):
+        if (
+            "% invalid input detected" in low
+            or "% incomplete command" in low
+            or "% invalid command" in low
+            or "% ambiguous command" in low
+            or "error:" in low[:80]
+        ):
+            return None
+    running_ends_cleanly = cleaned.rstrip().splitlines()[-1].strip().lower() == "end"
+    startup_ends_cleanly = startup_cleaned.rstrip().splitlines()[-1].strip().lower() == "end"
+    if running_ends_cleanly and not startup_ends_cleanly:
+        return None
+    return normalize_for_unsaved_compare(cleaned) != normalize_for_unsaved_compare(startup_cleaned)
+
+
 def _backup_ssh_sync(
     target: DeviceTarget,
     device_type: str,

@@ -116,6 +116,20 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         mac_data = _run_json_show(conn, "show mac address-table | json", warnings, read_timeout=35)
         route_data = _run_json_show(conn, "show ip route | json", warnings, read_timeout=30)
         mlag_data = _run_json_show(conn, "show mlag | json", warnings, read_timeout=15)
+
+        # Lightweight read-only unsaved-config check (`show running-config diffs` returns empty if saved)
+        has_unsaved_config: bool | None = None
+        try:
+            diff_out = conn.send_command("show running-config diffs", read_timeout=15)
+            low_diff = diff_out.lower()
+            if "% " not in low_diff and "invalid" not in low_diff and "unavailable" not in low_diff:
+                meaningful = [
+                    l for l in diff_out.splitlines()
+                    if l.strip() and not l.strip().startswith(("---", "+++", "!"))
+                ]
+                has_unsaved_config = len(meaningful) > 0
+        except Exception:  # noqa: BLE001
+            has_unsaved_config = None
     finally:
         conn.disconnect()
 
@@ -318,6 +332,7 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         ha_state=ha_state,
         ha_peer_link=ha_peer_link,
         ha_system_id=ha_system_id,
+        has_unsaved_config=has_unsaved_config,
         capabilities=["read_only_discovery", "arista_ssh_json"],
         interfaces=interfaces,
         lldp_neighbors=lldp_neighbors,
