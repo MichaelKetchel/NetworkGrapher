@@ -216,6 +216,19 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         elif if_name.startswith("Vlan") and if_name[4:].isdigit():
             access_vlan = int(if_name[4:])
 
+        counters = idata.get("interfaceCounters") if isinstance(idata.get("interfaceCounters"), dict) else {}
+
+        def _ci(key: str) -> int | None:
+            v = counters.get(key)
+            return int(v) if isinstance(v, (int, float)) and v >= 0 else None
+
+        rx_pkts_parts = [
+            _ci(k) for k in ("inUcastPkts", "inMulticastPkts", "inBroadcastPkts") if _ci(k) is not None
+        ]
+        tx_pkts_parts = [
+            _ci(k) for k in ("outUcastPkts", "outMulticastPkts", "outBroadcastPkts") if _ci(k) is not None
+        ]
+
         interfaces.append(
             InterfaceInfo(
                 name=if_name,
@@ -230,6 +243,14 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
                 is_trunk=is_trunk,
                 trunk_allows_all=trunk_allows_all,
                 lag_member_of=member_to_pc.get(if_name),
+                rx_bytes=_ci("inOctets"),
+                tx_bytes=_ci("outOctets"),
+                rx_packets=sum(rx_pkts_parts) if rx_pkts_parts else None,
+                tx_packets=sum(tx_pkts_parts) if tx_pkts_parts else None,
+                rx_errors=_ci("totalInErrors"),
+                tx_errors=_ci("totalOutErrors"),
+                rx_drops=_ci("inDiscards"),
+                tx_drops=_ci("outDiscards"),
             )
         )
 

@@ -23,11 +23,13 @@ import NetBoxAuditPanel from './NetBoxAuditPanel.vue'
 const store = useTopologyStore()
 const hideVirtualInterfaces = ref(false)
 const clientSearch = ref('')
+const expandedPortName = ref<string | null>(null)
 
 watch(
   () => store.selectedDeviceId,
   () => {
     clientSearch.value = ''
+    expandedPortName.value = null
   }
 )
 
@@ -159,6 +161,120 @@ function formatHaLabel(groupId: string): string {
 function formatSpeed(mbps: number | null): string {
   if (!mbps) return '—'
   return mbps >= 1000 ? `${mbps / 1000}G` : `${mbps}M`
+}
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined) return ''
+  if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(1)} TB`
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`
+  if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(1)} KB`
+  return `${bytes} B`
+}
+
+function formatCount(n: number | null | undefined): string {
+  if (n === null || n === undefined) return ''
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`
+  return String(n)
+}
+
+function ifaceTotalErrors(iface: { rx_errors?: number | null; tx_errors?: number | null }): number {
+  return (iface.rx_errors ?? 0) + (iface.tx_errors ?? 0)
+}
+
+function ifaceTotalDrops(iface: { rx_drops?: number | null; tx_drops?: number | null }): number {
+  return (iface.rx_drops ?? 0) + (iface.tx_drops ?? 0)
+}
+
+function hasPortCounters(iface: {
+  rx_bytes?: number | null
+  tx_bytes?: number | null
+  rx_packets?: number | null
+  tx_packets?: number | null
+  rx_errors?: number | null
+  tx_errors?: number | null
+  rx_drops?: number | null
+  tx_drops?: number | null
+}): boolean {
+  return (
+    (iface.rx_bytes ?? 0) > 0 ||
+    (iface.tx_bytes ?? 0) > 0 ||
+    (iface.rx_packets ?? 0) > 0 ||
+    (iface.tx_packets ?? 0) > 0 ||
+    ifaceTotalErrors(iface) > 0 ||
+    ifaceTotalDrops(iface) > 0
+  )
+}
+
+interface ObservedPortHost {
+  mac: string
+  vlanId: number | null
+  ip: string | null
+  hostname: string | null
+  deviceId: string | null
+}
+
+const observedHostsByPort = computed<Record<string, ObservedPortHost[]>>(() => {
+  const dev = store.selectedDevice
+  const snap = store.snapshot
+  if (!dev || !snap || !dev.mac_table.length) return {}
+
+  const macInfo = new Map<string, { ip: string | null; hostname: string | null; deviceId: string | null }>()
+  for (const d of snap.devices) {
+    if (d.role === 'client' && d.model) {
+      macInfo.set(d.model.toLowerCase(), {
+        ip: d.management_ip !== 'unknown' ? d.management_ip : null,
+        hostname: d.hostname,
+        deviceId: d.id,
+      })
+    }
+    for (const iface of d.interfaces) {
+      if (iface.mac_address) {
+        const m = iface.mac_address.toLowerCase()
+        if (!macInfo.has(m)) {
+          macInfo.set(m, {
+            ip: d.management_ip !== 'unknown' ? d.management_ip : null,
+            hostname: d.hostname,
+            deviceId: d.id,
+          })
+        }
+      }
+    }
+    for (const arp of d.arp_table) {
+      const m = arp.mac.toLowerCase()
+      if (!macInfo.has(m)) {
+        macInfo.set(m, { ip: arp.ip, hostname: arp.hostname ?? null, deviceId: null })
+      } else if (!macInfo.get(m)!.ip) {
+        macInfo.get(m)!.ip = arp.ip
+      }
+    }
+  }
+
+  const byPort: Record<string, ObservedPortHost[]> = {}
+  const seenPerPort = new Set<string>()
+  for (const entry of dev.mac_table) {
+    const port = entry.interface
+    const mac = entry.mac.toLowerCase()
+    const key = `${port}::${mac}::${entry.vlan_id ?? ''}`
+    if (seenPerPort.has(key)) continue
+    seenPerPort.add(key)
+    const hit = macInfo.get(mac)
+    if (!byPort[port]) byPort[port] = []
+    byPort[port].push({
+      mac,
+      vlanId: entry.vlan_id,
+      ip: hit?.ip ?? null,
+      hostname: hit?.hostname ?? null,
+      deviceId: hit?.deviceId ?? null,
+    })
+  }
+  return byPort
+})
+
+function togglePortExpand(portName: string) {
+  expandedPortName.value = expandedPortName.value === portName ? null : portName
 }
 </script>
 
@@ -401,33 +517,94 @@ function formatSpeed(mbps: number | null): string {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="iface in filteredInterfaces" :key="iface.name">
-                <td>
-                  <div class="port-cell">
-                    <span class="dot" :class="iface.is_up ? 'dot-up' : 'dot-down'" />
-                    <span class="mono">{{ iface.name }}</span>
-                  </div>
-                  <div v-if="iface.description" class="subtext">{{ iface.description }}</div>
-                  <div v-if="iface.bridge_ports?.length" class="subtext mono">
-                    ports: {{ iface.bridge_ports.join(', ') }}
-                  </div>
-                </td>
-                <td class="mono">
-                  {{ formatSpeed(iface.speed_mbps) }}
-                  <div v-if="iface.poe_watts" class="poe-tag">
-                    <Zap :size="10" /> {{ iface.poe_watts }}W
-                  </div>
-                </td>
-                <td>
-                  <div v-for="ip in iface.ip_addresses" :key="ip" class="mono ip-line">{{ ip }}</div>
-                  <div v-if="iface.tagged_vlans.length" class="vlan-line">
-                    Trunk<span v-if="iface.trunk_allows_all"> (ALL)</span>: {{ iface.tagged_vlans.join(', ') }}
-                  </div>
-                  <div v-else-if="iface.access_vlan" class="vlan-line">
-                    Access: VLAN {{ iface.access_vlan }}
-                  </div>
-                </td>
-              </tr>
+              <template v-for="iface in filteredInterfaces" :key="iface.name">
+                <tr>
+                  <td>
+                    <div class="port-cell">
+                      <span class="dot" :class="iface.is_up ? 'dot-up' : 'dot-down'" />
+                      <span class="mono">{{ iface.name }}</span>
+                      <button
+                        v-if="(observedHostsByPort[iface.name]?.length ?? 0) > 0"
+                        type="button"
+                        class="port-mac-pill"
+                        :class="{ 'is-open': expandedPortName === iface.name }"
+                        :title="`Show ${observedHostsByPort[iface.name].length} observed MAC(s) on ${iface.name}`"
+                        @click="togglePortExpand(iface.name)"
+                      >
+                        {{ observedHostsByPort[iface.name].length }} MAC{{ observedHostsByPort[iface.name].length === 1 ? '' : 's' }}
+                        <span class="caret">{{ expandedPortName === iface.name ? '▾' : '▸' }}</span>
+                      </button>
+                    </div>
+                    <div v-if="iface.description" class="subtext">{{ iface.description }}</div>
+                    <div v-if="iface.bridge_ports?.length" class="subtext mono">
+                      ports: {{ iface.bridge_ports.join(', ') }}
+                    </div>
+                    <div v-if="hasPortCounters(iface)" class="telemetry-row mono">
+                      <span
+                        v-if="(iface.rx_bytes ?? 0) > 0 || (iface.tx_bytes ?? 0) > 0"
+                        :title="`RX: ${(iface.rx_bytes ?? 0).toLocaleString()} B · TX: ${(iface.tx_bytes ?? 0).toLocaleString()} B`"
+                      >
+                        ↓{{ formatBytes(iface.rx_bytes ?? 0) }} ↑{{ formatBytes(iface.tx_bytes ?? 0) }}
+                      </span>
+                      <span
+                        v-else-if="(iface.rx_packets ?? 0) > 0 || (iface.tx_packets ?? 0) > 0"
+                        :title="`RX: ${(iface.rx_packets ?? 0).toLocaleString()} pkts · TX: ${(iface.tx_packets ?? 0).toLocaleString()} pkts`"
+                      >
+                        ↓{{ formatCount(iface.rx_packets ?? 0) }} ↑{{ formatCount(iface.tx_packets ?? 0) }}p
+                      </span>
+                      <span v-if="ifaceTotalErrors(iface) > 0" class="telemetry-err" title="RX + TX interface errors">
+                        {{ ifaceTotalErrors(iface) }} err
+                      </span>
+                      <span v-if="ifaceTotalDrops(iface) > 0" class="telemetry-warn" title="RX + TX packet drops">
+                        {{ ifaceTotalDrops(iface) }} drop
+                      </span>
+                    </div>
+                  </td>
+                  <td class="mono">
+                    {{ formatSpeed(iface.speed_mbps) }}
+                    <div v-if="iface.poe_watts" class="poe-tag">
+                      <Zap :size="10" /> {{ iface.poe_watts }}W
+                    </div>
+                  </td>
+                  <td>
+                    <div v-for="ip in iface.ip_addresses" :key="ip" class="mono ip-line">{{ ip }}</div>
+                    <div v-if="iface.tagged_vlans.length" class="vlan-line">
+                      Trunk<span v-if="iface.trunk_allows_all"> (ALL)</span>: {{ iface.tagged_vlans.join(', ') }}
+                    </div>
+                    <div v-else-if="iface.access_vlan" class="vlan-line">
+                      Access: VLAN {{ iface.access_vlan }}
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="expandedPortName === iface.name && observedHostsByPort[iface.name]?.length" class="port-detail-row">
+                  <td colspan="3">
+                    <div class="port-host-list">
+                      <div
+                        v-for="h in observedHostsByPort[iface.name].slice(0, 25)"
+                        :key="`${h.mac}-${h.vlanId}`"
+                        class="port-host-item"
+                      >
+                        <button
+                          v-if="h.deviceId"
+                          class="port-host-link"
+                          @click="store.selectDevice(h.deviceId)"
+                        >
+                          {{ h.hostname || h.ip || h.mac }}
+                        </button>
+                        <span v-else>{{ h.hostname || h.ip || h.mac }}</span>
+                        <span class="mono subtext">
+                          <template v-if="h.ip && h.ip !== h.hostname">{{ h.ip }} · </template>
+                          {{ h.mac }}
+                          <template v-if="h.vlanId"> · V{{ h.vlanId }}</template>
+                        </span>
+                      </div>
+                      <div v-if="observedHostsByPort[iface.name].length > 25" class="subtext">
+                        + {{ observedHostsByPort[iface.name].length - 25 }} more MACs observed on {{ iface.name }}
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
         </div>
@@ -1054,6 +1231,107 @@ tr:last-child td {
   max-height: 280px;
   overflow-y: auto;
   padding-right: 2px;
+}
+
+.telemetry-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.telemetry-err {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.telemetry-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.port-mac-pill {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #94a3b8;
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.port-mac-pill:hover {
+  border-color: #475569;
+  color: #e2e8f0;
+  background: #273549;
+}
+
+.port-mac-pill.is-open {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+}
+
+.port-mac-pill .caret {
+  font-size: 9px;
+  opacity: 0.8;
+}
+
+.port-detail-row td {
+  background: #0b1222;
+  border-left: 2px solid rgba(56, 189, 248, 0.45);
+  padding: 7px 10px;
+}
+
+.port-host-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.port-host-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 11px;
+  border-bottom: 1px solid rgba(30, 41, 59, 0.7);
+  padding-bottom: 3px;
+}
+
+.port-host-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.port-host-link {
+  background: transparent;
+  border: none;
+  color: #93c5fd;
+  padding: 0;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.port-host-link:hover {
+  text-decoration: underline;
 }
 
 .mono {

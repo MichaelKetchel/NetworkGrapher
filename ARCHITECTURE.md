@@ -44,7 +44,7 @@ Defined in `src/networkgrapher/models/`:
   - `${ENV_VAR}` placeholders in YAML are expanded at load time from `.env` or shell environment.
 - **`topology.py`**:
   - `DeviceFactSheet`: Unified per-device state — metadata, `interfaces: list[InterfaceInfo]`, `vlans`, `lldp_neighbors`, `mac_table`, `arp_table`, `dhcp_leases`, `routes`, HA/MLAG/cluster fields (`ha_group_id`, `ha_state`, `ha_peer_link`, `ha_system_id`), virtualization fields (`parent_device_id`, `vmid`, `guest_type`), and `has_unsaved_config: bool | None`.
-  - `InterfaceInfo`: Port status, speed (`speed_mbps`), MAC, IP addresses, `is_trunk`, `trunk_allows_all`, `access_vlan`, `tagged_vlans`, `lag_member_of`, `bridge_ports`, `parent_bridge`, `poe_enabled`, `poe_watts`.
+  - `InterfaceInfo`: Port status, speed (`speed_mbps`), MAC, IP addresses, `is_trunk`, `trunk_allows_all`, `access_vlan`, `tagged_vlans`, `lag_member_of`, `bridge_ports`, `parent_bridge`, `poe_enabled`, `poe_watts`, and optional port telemetry counters (`rx_bytes`, `tx_bytes`, `rx_packets`, `tx_packets`, `rx_errors`, `tx_errors`, `rx_drops`, `tx_drops`).
   - `TopologyLink`: Stitched edge (`link_type`: `physical`, `lag`, `inferred_mac`, `l3_gateway`, `virtual`, `client`), endpoints, member links, speed, carried VLANs (`vlans`), directional mismatches (`source_only_vlans`, `target_only_vlans`, `vlan_mismatch`), and informational `pruned_vlans`.
   - `HaGroupInfo`: 2+ member HA/MLAG/PVE cluster record (`id`, `name`, `protocol`: `mlag`/`ha`/`pve`, `state`, `device_ids`, `peer_link_ids`).
   - `TopologySnapshot`: Complete per-site snapshot including `devices`, `links`, `vlans`, `subnets`, `ha_groups`, `positions`, `hidden_node_ids`, and `warnings`.
@@ -67,7 +67,7 @@ All drivers implement `DiscoveryDriver` (`src/networkgrapher/drivers/base.py`), 
 | `tplink_ssh` | `tplink_ssh_driver.py` | Netmiko (`tplink_jetstream`) SSH | Parses `show system-info`, `show interface status`, `show interface switchport`, `show vlan brief`, `show ip interface brief`, `show power inline information interface`, `show lldp neighbor-information` (header-aligned 6-column table handling blank trailing columns), and `show mac address-table dynamic`. Re-syncs prompt explicitly to avoid Netmiko `global_cmd_verify=False` buffer desync. Config/unsaved reads (`show running-config` vs `show startup-config`) anchor `expect_string` on `(?m)^end[ \t]*[\r\n]+<prompt>#` with channel drain before retry so `#` body separators or in-flight reads never truncate or overlap. |
 | `trendnet_ssh` | `trendnet_ssh_driver.py` | Netmiko (`cisco_ios`) SSH | Parses `show system information`, `show interfaces status`, `show interfaces description`, `show vlan`, `show lldp neighbors detail`, `show mac-address-table`, `show ip interface`, `show etherchannel summary`. Running-config backup uses **`show current running-config`** (not `show running-config`) and strips the live wall-clock `clock set ...` line for deterministic SHA-256 hashing. No separate startup-config CLI command. |
 | `proxmox` | `proxmox_driver.py` | Proxmox VE REST API (`GET` only, `PVEAPIToken`) | Single cluster target discovers all cluster nodes (`role=hypervisor`, grouped under `pve:<cluster>`), physical NICs, bonds (`lag_member_of`), VLAN-aware Linux/OVS bridges (`vmbr*`), QEMU VMs (`role=vm`), LXC containers (`role=container`), and optional QEMU guest-agent IPs. Rolls guest VLAN tags up onto host bridges and physical uplinks. Checks `/access/permissions` and warns if empty (Proxmox's default "Privilege Separation" trap requires assigning `PVEAuditor` directly to the API token on `/`). |
-| `snmp` | `snmp_driver.py` | PySNMP v2c (`GET`/`WALK`) | Walks `IF-MIB`, `IP-MIB`, ARP, `LLDP-MIB`, and `Q-BRIDGE-MIB`. Uses `_safe_snmp_port_name()` to avoid binary 6-byte MAC mojibake in `lldpLocPortId`. |
+| `snmp` | `snmp_driver.py` | PySNMP v2c (`GET`/`WALK`) | Walks `IF-MIB`, `IP-MIB`, ARP, `LLDP-MIB`, `BRIDGE-MIB` (`dot1dBasePortIfIndex`, `dot1dTpFdbPort`), `Q-BRIDGE-MIB` (VLAN `PortList` egress/untagged bitmaps, PVIDs, `dot1qTpFdbPort` FDB MACs), and `POWER-ETHERNET-MIB` (PoE status & milliwatt draw). Uses `_safe_snmp_port_name()` to avoid binary 6-byte MAC mojibake in `lldpLocPortId`. |
 | `demo` | `demo_driver.py` | Static in-memory fixtures | Models firewall + MLAG core pair (`mlag:demo-core`) + access switches + sample backups for offline testing. |
 
 ---
@@ -101,10 +101,11 @@ All drivers implement `DiscoveryDriver` (`src/networkgrapher/drivers/base.py`), 
   - `store._attach_unsaved_warnings()` reconciles discovery-time `has_unsaved_config` with backup-time `has_unsaved_changes` using timestamps so whichever ran most recently wins.
 - **SQLite (`storage/store.py` → `data/networkgrapher.db`):**
   - Tables: `snapshots`, `site_layouts`, `site_hidden_nodes`, `config_backups` (all strictly scoped by `site_id`, with safe `ALTER TABLE` migrations).
-- **FastAPI (`api/app.py`):**
-  - Core: `GET /api/health`, `GET /api/sites`, `GET /api/sites/{site_id}/topology`, `POST /api/sites/{site_id}/discover`, `PUT /api/sites/{site_id}/layout`, `PUT /api/sites/{site_id}/hidden-nodes`
+- **FastAPI (`api/app.py`) & Optional Scheduler (`scheduler.py`):**
+  - Core: `GET /api/health`, `GET /api/scheduler/status`, `GET /api/sites`, `GET /api/sites/{site_id}/topology`, `POST /api/sites/{site_id}/discover`, `PUT /api/sites/{site_id}/layout`, `PUT /api/sites/{site_id}/hidden-nodes`
   - NetBox: `GET /api/sites/{site_id}/netbox/audit`
   - Phase 2: `GET /api/sites/{site_id}/snapshots`, `GET /api/sites/{site_id}/drift`, `POST /api/sites/{site_id}/backups/run`, `GET /api/sites/{site_id}/backups`, `GET /api/sites/{site_id}/backups/diff`, `GET /api/sites/{site_id}/backups/{id}`, `GET /api/sites/{site_id}/backups/{id}/unsaved-diff`
+  - Containerization & Scheduling: Multi-stage `Dockerfile` (Node 22 frontend build → Python 3.14 non-root runtime) + `compose.yaml` + `.dockerignore`, with opt-in read-only background discovery/backup loops (`NG_AUTO_DISCOVER_INTERVAL_MINUTES`, `NG_AUTO_BACKUP_INTERVAL_MINUTES`, `NG_SCHEDULED_SITES`) and optional local Git backup export (`NG_BACKUP_EXPORT_DIR`).
 
 ---
 

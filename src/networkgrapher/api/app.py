@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -26,12 +28,27 @@ from networkgrapher.models.history import (
 from networkgrapher.models.netbox import NetBoxAuditReport
 from networkgrapher.models.site import SiteSummary, load_all_sites
 from networkgrapher.models.topology import NodePosition, TopologySnapshot
+from networkgrapher.scheduler import BackgroundScheduler, export_backups_to_dir
 from networkgrapher.storage.store import TopologyStore
+
+store = TopologyStore(settings.db_path)
+scheduler = BackgroundScheduler(store)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    scheduler.start()
+    try:
+        yield
+    finally:
+        await scheduler.stop()
+
 
 app = FastAPI(
     title="NetworkGrapher API",
     version="0.1.0",
     description="Read-only multi-vendor network topology discovery isolated by site/project.",
+    lifespan=_lifespan,
 )
 
 app.add_middleware(
@@ -41,8 +58,6 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT"],
     allow_headers=["*"],
 )
-
-store = TopologyStore(settings.db_path)
 
 
 def _get_site_or_404(site_id: str):
@@ -58,7 +73,14 @@ def health() -> dict[str, object]:
         "status": "ok",
         "read_only": settings.read_only,
         "sites_dir": str(settings.sites_dir),
+        "scheduler_enabled": scheduler.enabled,
     }
+
+
+@app.get("/api/scheduler/status")
+def scheduler_status() -> dict[str, object]:
+    """Report optional background discovery/backup scheduler configuration and last run state."""
+    return scheduler.status_dict()
 
 
 @app.get("/api/sites", response_model=list[SiteSummary])
@@ -222,7 +244,10 @@ def get_site_drift(
 async def backup_site_configs(site_id: str) -> ConfigBackupRunResult:
     """Capture strictly read-only running configs across all devices in a site."""
     site = _get_site_or_404(site_id)
-    return await run_site_config_backups(site, store)
+    result = await run_site_config_backups(site, store)
+    if settings.backup_export_dir is not None:
+        export_backups_to_dir(site_id, store, result.backups, settings.backup_export_dir)
+    return result
 
 
 @app.get("/api/sites/{site_id}/backups", response_model=list[ConfigBackupSummary])

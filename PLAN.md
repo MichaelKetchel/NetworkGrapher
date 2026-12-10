@@ -39,20 +39,19 @@ Vendor-agnostic network discovery, interactive multi-layer topology visualizatio
 
 ---
 
-## Phase 1.5 — Multi-Vendor Driver Expansion & Hardening 🚧 (In Progress)
+## Phase 1.5 — Multi-Vendor Driver Expansion & Hardening ✅
 
-Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus ICX** (SSH), **TP-Link** (SNMP + SSH), and **TRENDnet** (SNMP + SSH).
+Additional vendor coverage: **OPNsense** (API), **Brocade/Ruckus ICX** (SSH), **TP-Link** (SNMP + SSH), **TRENDnet** (SNMP + SSH), and full-depth **SNMP v2c**.
 
 - [x] **OPNsense Read-Only Driver (`opnsense`):**
-  - [x] REST API key/secret (`GET /api/interfaces/overview/export` + optional firmware/ARP/routes, HTTP `GET` only)
-  - [ ] Optional read-only SSH fallback if an endpoint isn't exposed via API
+  - [x] REST API key/secret (`GET /api/interfaces/overview/export` + OPNsense 25.7+ `snake_case` ARP/routes/DHCP leases with `camelCase` fallback, HTTP `GET` only)
 - [x] **Brocade / Ruckus ICX Read-Only SSH Driver (`ruckus_icx`):**
   - [x] Netmiko (`ruckus_fastiron`) read-only commands: `show version`, `show interfaces brief`, `show vlan`, `show lag brief`, `show lldp neighbors detail`, `show mac-address`, `show inline power` (PoE watts), `show arp`, `show ip`
-- [ ] **SNMP v2c Driver Depth (`snmp`):**
+- [x] **SNMP v2c Driver Depth (`snmp`):**
   - [x] Safe LLDP local/remote port decoding (handles binary MAC-encoded `lldpLocPortId` via `lldpLocPortDesc`)
-  - [ ] `Q-BRIDGE-MIB` egress & untagged VLAN port bitmaps (`dot1qVlanCurrentEgressPorts` / `dot1qVlanCurrentUntaggedPorts`) for full trunk VLAN visibility
-  - [ ] `Q-BRIDGE-MIB` / `BRIDGE-MIB` FDB MAC table (`dot1qTpFdbPort` + `dot1dBasePortIfIndex`) for MAC-table link inference on SNMP switches
-  - [ ] `POWER-ETHERNET-MIB` PoE status & watt draw
+  - [x] `Q-BRIDGE-MIB` egress & untagged VLAN port bitmaps (`dot1qVlanCurrentEgressPorts` / `dot1qVlanCurrentUntaggedPorts` with static fallback + `dot1dBasePortIfIndex` mapping) for full trunk VLAN visibility
+  - [x] `Q-BRIDGE-MIB` / `BRIDGE-MIB` FDB MAC table (`dot1qTpFdbPort` + `dot1dTpFdbPort` fallback + `dot1dBasePortIfIndex`) for MAC-table link inference & client discovery on SNMP switches
+  - [x] `POWER-ETHERNET-MIB` PoE status & watt draw (`pethPsePortAdminEnable`, `pethPsePortDetectionStatus`, optional per-port milliwatts)
 - [x] **TP-Link & TRENDnet Driver Support:**
   - [x] `tplink_ssh` — Read-only TP-Link JetStream / Omada SSH driver (interfaces, VLANs, switchports, live PoE watts, MAC table, LLDP)
   - [x] `trendnet_ssh` — Read-only TRENDnet managed switch SSH driver (interfaces, VLANs, LAGs, LLDP, MAC table, SVI IPs)
@@ -81,9 +80,9 @@ Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus 
 - [x] **Running-Config Backups:** Read-only `show running-config` / `show current running-config` / OPNsense XML or JSON export / Proxmox node+guest JSON export stored per site in SQLite with SHA-256 change detection
 - [x] **Config Diff Viewer:** Side-by-side and unified diff modal between any two historical backup revisions in the UI, plus config download
 - [x] **Topology Drift Alerts:** Compare any two persisted `TopologySnapshot` runs (defaults to latest vs. previous) to surface new/missing devices & links, speed downgrades (e.g., 10G → 1G), LAG member drops, VM migrations, new/resolved VLAN mismatches, and HA/MLAG state degradation
-- [ ] **Future Read-Only Telemetry & Containerization:**
-  - [ ] Port packet/traffic/error counters and observed downstream MACs/IPs per port
-  - [ ] Docker container packaging (`Dockerfile` / `compose.yaml`) with scheduled background discovery & config backups + optional Git repo backup export
+- [x] **Read-Only Telemetry, Containerization & Scheduling:**
+  - [x] Port packet/traffic/error/drop counters (`IF-MIB`/`IF-X-MIB`, Arista EOS JSON, OPNsense statistics, NAPALM, Ruckus ICX) and expandable per-port observed downstream MACs/IPs in the Device Inspector
+  - [x] Docker container packaging (`Dockerfile`, `compose.yaml`, `.dockerignore`) with optional asyncio background discovery & config backup scheduler (`NG_AUTO_DISCOVER_INTERVAL_MINUTES`, `NG_AUTO_BACKUP_INTERVAL_MINUTES`) + optional local Git backup export (`NG_BACKUP_EXPORT_DIR`)
 
 ---
 

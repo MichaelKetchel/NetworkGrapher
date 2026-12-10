@@ -67,6 +67,9 @@ def _collect_napalm_sync(target: DeviceTarget) -> DeviceFactSheet:
         raw_vlans: dict[str, dict[str, Any]] = _safe_call(conn, "get_vlans", warnings, {})
         raw_arp: list[dict[str, Any]] = _safe_call(conn, "get_arp_table", warnings, [])
         raw_mac: list[dict[str, Any]] = _safe_call(conn, "get_mac_address_table", warnings, [])
+        raw_counters: dict[str, dict[str, Any]] = _safe_call(
+            conn, "get_interfaces_counters", warnings, {}
+        )
     finally:
         conn.close()
 
@@ -109,6 +112,15 @@ def _collect_napalm_sync(target: DeviceTarget) -> DeviceFactSheet:
         tagged_vlans = member_vlans if is_trunk else []
 
         mac = str(idata.get("mac_address") or "").strip().lower() or None
+        cnt = raw_counters.get(if_name) or {}
+
+        def _nc(key: str) -> int | None:
+            v = cnt.get(key)
+            return int(v) if isinstance(v, (int, float)) and v >= 0 else None
+
+        rx_p = [v for v in (_nc("rx_unicast_packets"), _nc("rx_multicast_packets"), _nc("rx_broadcast_packets")) if v is not None]
+        tx_p = [v for v in (_nc("tx_unicast_packets"), _nc("tx_multicast_packets"), _nc("tx_broadcast_packets")) if v is not None]
+
         interfaces.append(
             InterfaceInfo(
                 name=if_name,
@@ -121,6 +133,14 @@ def _collect_napalm_sync(target: DeviceTarget) -> DeviceFactSheet:
                 access_vlan=access_vlan,
                 tagged_vlans=tagged_vlans,
                 is_trunk=is_trunk,
+                rx_bytes=_nc("rx_octets"),
+                tx_bytes=_nc("tx_octets"),
+                rx_packets=sum(rx_p) if rx_p else None,
+                tx_packets=sum(tx_p) if tx_p else None,
+                rx_errors=_nc("rx_errors"),
+                tx_errors=_nc("tx_errors"),
+                rx_drops=_nc("rx_discards"),
+                tx_drops=_nc("tx_discards"),
             )
         )
 

@@ -155,6 +155,7 @@ def _collect_ruckus_icx_sync(target: DeviceTarget) -> DeviceFactSheet:
         lag_out = _show("show lag brief")
         lldp_out = _show("show lldp neighbors detail")
         poe_out = _show("show inline power")
+        stats_out = _show("show statistics brief")
         mac_out = _show("show mac-address")
         arp_out = _show("show arp")
         ip_out = _show("show ip")
@@ -268,6 +269,20 @@ def _collect_ruckus_icx_sync(target: DeviceTarget) -> DeviceFactSheet:
         ifaces[pname].poe_enabled = admin == "on"
         if consumed_mw > 0:
             ifaces[pname].poe_watts = round(consumed_mw / 1000.0, 2)
+
+    # 5b. Per-port packet & error counters from `show statistics brief`
+    # Format: Port  InPackets  OutPackets  InErrors  OutErrors
+    for line in stats_out.splitlines():
+        sm = re.match(r"^\s*(\d+/\d+/\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\b", line)
+        if not sm:
+            continue
+        pname = sm.group(1)
+        if pname not in ifaces:
+            continue
+        ifaces[pname].rx_packets = int(sm.group(2))
+        ifaces[pname].tx_packets = int(sm.group(3))
+        ifaces[pname].rx_errors = int(sm.group(4))
+        ifaces[pname].tx_errors = int(sm.group(5))
 
     # 6. LLDP neighbors from `show lldp neighbors detail`
     lldp_neighbors: list[LldpNeighbor] = []

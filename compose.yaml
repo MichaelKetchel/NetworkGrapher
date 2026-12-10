@@ -1,0 +1,25 @@
+services:
+  networkgrapher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: networkgrapher:local
+    container_name: networkgrapher
+    restart: unless-stopped
+    ports:
+      # Bound to localhost by default; set NG_BIND_ADDR=0.0.0.0:8000 if exposing on LAN
+      - "${NG_BIND_ADDR:-127.0.0.1:8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NG_READ_ONLY: "true"
+      # Uncomment to enable scheduled read-only background polling & config backups:
+      # NG_AUTO_DISCOVER_INTERVAL_MINUTES: "60"
+      # NG_AUTO_BACKUP_INTERVAL_MINUTES: "360"
+      # NG_SCHEDULED_SITES: ""
+      # NG_BACKUP_EXPORT_DIR: "/app/data/config-backups"
+    volumes:
+      # Mount private per-site inventories read-only and SQLite snapshots/backups read-write
+      - ./sites:/app/sites:ro
+      - ./data:/app/data

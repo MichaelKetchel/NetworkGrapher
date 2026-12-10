@@ -57,6 +57,14 @@ class InterfaceInfo(BaseModel):
     parent_bridge: str | None = None
     poe_enabled: bool | None = None
     poe_watts: float | None = None
+    rx_bytes: int | None = None
+    tx_bytes: int | None = None
+    rx_packets: int | None = None
+    tx_packets: int | None = None
+    rx_errors: int | None = None
+    tx_errors: int | None = None
+    rx_drops: int | None = None
+    tx_drops: int | None = None
 
 
 class LldpNeighbor(BaseModel):

@@ -383,3 +383,33 @@ def test_discovery_unsaved_config_warning_and_fresher_discovery_clears_stale_bac
     assert loaded is not None
     assert loaded.devices[0].warnings == []
     assert loaded.warnings == []
+
+
+@pytest.mark.asyncio
+async def test_scheduler_site_selection_and_backup_directory_export(tmp_path: Path):
+    from networkgrapher.models.site import SiteConfig
+    from networkgrapher.scheduler import export_backups_to_dir, select_target_site_ids
+
+    sites = {
+        "demo": SiteConfig(id="demo", name="Demo"),
+        "lab": SiteConfig(id="lab", name="Lab"),
+        "campus": SiteConfig(id="campus", name="Campus"),
+    }
+    # Blank CSV targets all non-demo sites; explicit CSV respects exact selection
+    assert select_target_site_ids(sites, "") == ["campus", "lab"]
+    assert select_target_site_ids(sites, "lab, demo, nonexistent") == ["lab", "demo"]
+
+    demo_path = Path(__file__).resolve().parents[1] / "sites" / "demo.yaml"
+    demo_site = load_site(demo_path)
+    store = TopologyStore(tmp_path / "sched.db")
+    run_res = await run_site_config_backups(demo_site, store)
+
+    export_dir = tmp_path / "exported_configs"
+    written_first = export_backups_to_dir("demo", store, run_res.backups, export_dir)
+    assert written_first == 6
+    assert (export_dir / "demo" / "sw-core-01.cfg").is_file()
+    assert (export_dir / "demo" / "fw-edge-01.cfg").is_file()
+
+    # Second export with identical configs writes 0 files (idempotent)
+    written_second = export_backups_to_dir("demo", store, run_res.backups, export_dir)
+    assert written_second == 0

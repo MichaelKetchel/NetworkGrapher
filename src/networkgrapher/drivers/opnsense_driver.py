@@ -270,6 +270,15 @@ class OpnsenseDriver:
                         )
                     )
 
+            stats = item.get("statistics") if isinstance(item.get("statistics"), dict) else {}
+
+            def _stat_int(*keys: str) -> int | None:
+                for k in keys:
+                    v = stats.get(k)
+                    if v is not None and str(v).strip().isdigit():
+                        return int(str(v).strip())
+                return None
+
             interfaces_by_name[dev_name] = InterfaceInfo(
                 name=dev_name,
                 description=desc,
@@ -279,6 +288,14 @@ class OpnsenseDriver:
                 mac_address=mac,
                 ip_addresses=cidrs,
                 access_vlan=access_vlan,
+                rx_bytes=_stat_int("bytes received", "bytes_received", "in_bytes"),
+                tx_bytes=_stat_int("bytes transmitted", "bytes_transmitted", "out_bytes"),
+                rx_packets=_stat_int("packets received", "packets_received", "in_pkts"),
+                tx_packets=_stat_int("packets transmitted", "packets_transmitted", "out_pkts"),
+                rx_errors=_stat_int("input errors", "input_errors", "in_errors"),
+                tx_errors=_stat_int("output errors", "output_errors", "out_errors"),
+                rx_drops=_stat_int("input drops", "input_drops", "in_drops"),
+                tx_drops=_stat_int("output drops", "output_drops", "out_drops"),
             )
 
         # Roll up child VLAN tags onto their parent physical trunk interface (e.g., vtnet2)

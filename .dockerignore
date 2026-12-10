@@ -1,0 +1,21 @@
+# Never bake local secrets, private site inventories, databases, or dev artifacts into container images
+.env
+.env.*
+!.env.example
+HANDOFF.md
+sites/*.yaml
+!sites/demo.yaml
+!sites/*.example.yaml
+data/
+.git/
+.gitignore
+.venv/
+.pytest_cache/
+.idea/
+__pycache__/
+*.py[cod]
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+tests/
+uv.lock

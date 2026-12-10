@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     device_timeout_seconds: int = 20
     enable_ptr_lookup: bool = True
     ptr_lookup_timeout_seconds: float = 1.5
+    auto_discover_interval_minutes: int = 0
+    auto_backup_interval_minutes: int = 0
+    scheduled_sites: str = ""
+    backup_export_dir: Path | None = None
 
     @property
     def db_path(self) -> Path:

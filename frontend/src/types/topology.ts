@@ -46,6 +46,14 @@ export interface InterfaceInfo {
   parent_bridge?: string | null
   poe_enabled: boolean | null
   poe_watts: number | null
+  rx_bytes?: number | null
+  tx_bytes?: number | null
+  rx_packets?: number | null
+  tx_packets?: number | null
+  rx_errors?: number | null
+  tx_errors?: number | null
+  rx_drops?: number | null
+  tx_drops?: number | null
 }
 
 export interface LldpNeighbor {

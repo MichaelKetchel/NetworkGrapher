@@ -79,6 +79,77 @@ def test_snmp_safe_port_name_avoids_binary_mac_garbage():
     assert snmp._safe_snmp_port_name(b"Gi0/1", b"") == "Gi0/1"
 
 
+def test_snmp_qbridge_bitmaps_fdb_and_poe_parsers():
+    # RFC 4363 MSB-first PortList decoding: 0xC0 = bits 7,6 = bridge ports 1 & 2; 0x01 = port 8
+    assert snmp.decode_port_list(bytes([0xC0, 0x80])) == {1, 2, 9}
+    assert snmp.decode_port_list("0x80") == {1}
+
+    # Non-1:1 dot1dBasePort -> ifIndex mapping (typical of managed switches)
+    bp_to_if = {1: "10001", 2: "10002", 9: "10009"}
+    idx_to_name = {"10001": "Gi1/0/1", "10002": "Gi1/0/2", "10009": "Te1/0/1"}
+
+    # VLAN 10: egress on ports 1, 2, 9; untagged on port 1 only -> tagged on ports 2 & 9
+    # VLAN 20: egress on ports 2, 9; untagged on port 2 -> tagged on port 9
+    vlans, tagged_by_if, untagged_by_if = snmp.parse_snmp_vlan_bitmaps(
+        vlan_names={"10": "Mgmt", "20": "Users"},
+        egress_current={"0.10": bytes([0xC0, 0x80]), "0.20": bytes([0x40, 0x80])},
+        untagged_current={"0.10": bytes([0x80, 0x00]), "0.20": bytes([0x40, 0x00])},
+        egress_static={},
+        untagged_static={},
+        bridge_port_to_ifidx=bp_to_if,
+        idx_to_name=idx_to_name,
+    )
+    by_vid = {v.vlan_id: v for v in vlans}
+    assert by_vid[10].untagged_interfaces == ["Gi1/0/1"]
+    assert by_vid[10].tagged_interfaces == ["Gi1/0/2", "Te1/0/1"]
+    assert by_vid[20].untagged_interfaces == ["Gi1/0/2"]
+    assert by_vid[20].tagged_interfaces == ["Te1/0/1"]
+    assert tagged_by_if["10009"] == {10, 20}
+    assert untagged_by_if["10001"] == {10}
+
+    # Q-BRIDGE-MIB FDB table (suffix: <fdbId>.<m1>.<m2>.<m3>.<m4>.<m5>.<m6> -> bridgePort)
+    macs_q = snmp.parse_snmp_fdb_table(
+        dot1q_fdb={
+            "20.0.0.94.0.83.17": 2,  # 00:00:5e:00:53:11 on bridgePort 2 (Gi1/0/2), FDB 20
+            "10.0.0.94.0.83.1": 0,   # CPU/self port 0 -> skipped
+        },
+        dot1d_fdb={},
+        vlan_fdb_ids={"0.20": 20},
+        bridge_port_to_ifidx=bp_to_if,
+        idx_to_name=idx_to_name,
+        iface_access_vlan={"10001": 10, "10002": 20},
+    )
+    assert len(macs_q) == 1
+    assert macs_q[0].mac == "00:00:5e:00:53:11"
+    assert macs_q[0].interface == "Gi1/0/2"
+    assert macs_q[0].vlan_id == 20
+
+    # BRIDGE-MIB fallback FDB (VLAN-agnostic -> inherits port access_vlan)
+    macs_d = snmp.parse_snmp_fdb_table(
+        dot1q_fdb={},
+        dot1d_fdb={"0.0.94.0.83.18": 1},
+        vlan_fdb_ids={},
+        bridge_port_to_ifidx=bp_to_if,
+        idx_to_name=idx_to_name,
+        iface_access_vlan={"10001": 10},
+    )
+    assert len(macs_d) == 1
+    assert macs_d[0].mac == "00:00:5e:00:53:12"
+    assert macs_d[0].interface == "Gi1/0/1"
+    assert macs_d[0].vlan_id == 10
+
+    # POWER-ETHERNET-MIB PoE status & milliwatt draw
+    poe = snmp.parse_snmp_poe_ports(
+        peth_admin={"1.1": 1, "1.2": 2},
+        peth_status={"1.1": 3, "1.2": 1},
+        peth_mw={"1.1": 12450, "1.2": 0},
+        bridge_port_to_ifidx=bp_to_if,
+        idx_to_name=idx_to_name,
+    )
+    assert poe["10001"] == (True, 12.45)
+    assert poe["10002"] == (False, None)
+
+
 # ---------------------------------------------------------------------------
 # TP-Link JetStream SSH driver (mocked ConnectHandler, strictly read-only)
 # ---------------------------------------------------------------------------
