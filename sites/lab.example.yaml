@@ -1,0 +1,49 @@
+# Copy this file to sites/<your-site>.yaml (gitignored) and adjust to match your network.
+# Credentials use ${ENV_VAR} expansion from .env or your shell environment.
+
+id: lab
+name: "Multi-Vendor Lab (Example)"
+description: "Example OPNsense firewall, Ruckus/Brocade ICX, TP-Link, and TRENDnet switches."
+read_only: true
+
+devices:
+  - id: opnsense-fw
+    hostname: opnsense-fw
+    host: 192.168.1.1
+    driver: opnsense
+    role: firewall
+    vendor: OPNsense
+    api_key: ${LAB_OPNSENSE_API_KEY}
+    api_secret: ${LAB_OPNSENSE_API_SECRET}
+    optional_args:
+      port: 443
+      verify_ssl: false
+
+  - id: icx-core-01
+    hostname: icx-core-01
+    host: 192.168.1.2
+    driver: ruckus_icx
+    role: core_switch
+    vendor: Ruckus/Brocade
+    username: ${LAB_SWITCH_USER}
+    password: ${LAB_SWITCH_PASS}
+    enable_password: ${LAB_SWITCH_ENABLE_PASS}
+
+  - id: tplink-access-01
+    hostname: tplink-access-01
+    host: 192.168.1.3
+    driver: tplink_ssh
+    role: access_switch
+    vendor: TP-Link
+    username: ${LAB_SWITCH_USER}
+    password: ${LAB_SWITCH_PASS}
+    enable_password: ${LAB_SWITCH_ENABLE_PASS}
+
+  - id: trendnet-core-01
+    hostname: trendnet-core-01
+    host: 192.168.1.4
+    driver: trendnet_ssh
+    role: core_switch
+    vendor: TRENDnet
+    username: ${LAB_SWITCH_USER}
+    password: ${LAB_SWITCH_PASS}

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "networkgrapher"
+version = "0.1.0"
+description = "Multi-vendor network topology mapper (L1/L2/VLAN/L3) with per-site isolation"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "napalm>=5.2.0",
+    "networkx>=3.4",
+    "paramiko>=3.5.0,<4.0.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.6.0",
+    "pysnmp>=7.1.0",
+    "python-dotenv>=1.0.0",
+    "pyyaml>=6.0.2",
+    "typer>=0.15.0",
+    "uvicorn[standard]>=0.32.0",
+]
+
+[project.scripts]
+networkgrapher = "networkgrapher.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/networkgrapher"]

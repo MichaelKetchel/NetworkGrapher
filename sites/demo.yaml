@@ -1,0 +1,47 @@
+id: demo
+name: "Demo — Sample Topology"
+description: "Built-in read-only sample modeling a campus network with firewall, MLAG core, access switches, VLANs, LAGs, and L3 subnets."
+read_only: true
+devices:
+  - id: fw-edge-01
+    hostname: fw-edge-01
+    host: 10.0.0.1
+    driver: demo
+    role: firewall
+    vendor: SonicWall
+    model: NSa 4700
+  - id: sw-core-01
+    hostname: sw-core-01
+    host: 10.0.10.2
+    driver: demo
+    role: core_switch
+    vendor: Arista
+    model: DCS-7050SX3-48YC8
+  - id: sw-core-02
+    hostname: sw-core-02
+    host: 10.0.10.3
+    driver: demo
+    role: core_switch
+    vendor: Arista
+    model: DCS-7050SX3-48YC8
+  - id: sw-access-01
+    hostname: sw-access-01
+    host: 10.0.10.11
+    driver: demo
+    role: access_switch
+    vendor: Arista
+    model: CCS-720XP-48ZC2
+  - id: sw-access-02
+    hostname: sw-access-02
+    host: 10.0.10.12
+    driver: demo
+    role: access_switch
+    vendor: Arista
+    model: CCS-720XP-48ZC2
+  - id: sw-lab-01
+    hostname: sw-lab-01
+    host: 10.0.10.20
+    driver: demo
+    role: access_switch
+    vendor: Arista
+    model: CCS-720XP-24ZY4

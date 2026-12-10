@@ -1,0 +1,275 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import { api } from '../api/client'
+import type {
+  DeviceFactSheet,
+  NodePosition,
+  SiteSummary,
+  TopologyLink,
+  TopologySnapshot,
+} from '../types/topology'
+
+export const useTopologyStore = defineStore('topology', () => {
+  const sites = ref<SiteSummary[]>([])
+  const activeSiteId = ref<string>('')
+  const snapshot = ref<TopologySnapshot | null>(null)
+  const loading = ref(false)
+  const discovering = ref(false)
+  const error = ref<string | null>(null)
+
+  // Overlay filters (mutually exclusive)
+  const selectedVlanId = ref<number | null>(null)
+  const selectedSubnetCidr = ref<string | null>(null)
+
+  // Canvas clutter & edge routing toggles
+  const hideUnnamedEndpoints = ref<boolean>(true)
+  const showInferredLinks = ref<boolean>(true)
+  const edgeRoutingMode = ref<'curved' | 'orthogonal'>('curved')
+  const hiddenNodeIds = ref<string[]>([])
+
+  // Inspector selection
+  const selectedDeviceId = ref<string | null>(null)
+  const selectedLinkId = ref<string | null>(null)
+
+  const MAC_ONLY_RE = /^([0-9a-f]{2}[:.-]){5}[0-9a-f]{2}$|^([0-9a-f]{4}\.){2}[0-9a-f]{4}$/i
+
+  const isUnnamedEndpoint = (d: DeviceFactSheet) =>
+    d.status === 'discovered_neighbor' && MAC_ONLY_RE.test(d.hostname.trim())
+
+  const unnamedEndpointCount = computed(() =>
+    (snapshot.value?.devices ?? []).filter(isUnnamedEndpoint).length
+  )
+
+  const inferredLinkCount = computed(() =>
+    (snapshot.value?.links ?? []).filter((l) => l.link_type === 'inferred_mac').length
+  )
+
+  const hiddenNodeSet = computed(() => new Set(hiddenNodeIds.value))
+
+  const hiddenDevices = computed<DeviceFactSheet[]>(() => {
+    const devs = snapshot.value?.devices ?? []
+    return devs.filter((d) => hiddenNodeSet.value.has(d.id))
+  })
+
+  const visibleDevices = computed<DeviceFactSheet[]>(() => {
+    const devs = snapshot.value?.devices ?? []
+    return devs.filter((d) => {
+      if (hiddenNodeSet.value.has(d.id)) return false
+      if (hideUnnamedEndpoints.value && isUnnamedEndpoint(d)) return false
+      return true
+    })
+  })
+
+  const visibleLinks = computed<TopologyLink[]>(() => {
+    const allowedIds = new Set(visibleDevices.value.map((d) => d.id))
+    return (snapshot.value?.links ?? []).filter((l) => {
+      if (!allowedIds.has(l.source_id) || !allowedIds.has(l.target_id)) return false
+      if (!showInferredLinks.value && l.link_type === 'inferred_mac') return false
+      return true
+    })
+  })
+
+  const activeSite = computed(
+    () => sites.value.find((s) => s.id === activeSiteId.value) ?? null
+  )
+
+  const selectedDevice = computed<DeviceFactSheet | null>(() => {
+    if (!snapshot.value || !selectedDeviceId.value) return null
+    return snapshot.value.devices.find((d) => d.id === selectedDeviceId.value) ?? null
+  })
+
+  const selectedLink = computed<TopologyLink | null>(() => {
+    if (!snapshot.value || !selectedLinkId.value) return null
+    return snapshot.value.links.find((l) => l.id === selectedLinkId.value) ?? null
+  })
+
+  const highlightedDeviceIds = computed<Set<string> | null>(() => {
+    if (!snapshot.value) return null
+    if (selectedVlanId.value !== null) {
+      const vlan = snapshot.value.vlans.find((v) => v.vlan_id === selectedVlanId.value)
+      return new Set(vlan?.device_ids ?? [])
+    }
+    if (selectedSubnetCidr.value !== null) {
+      const sub = snapshot.value.subnets.find((s) => s.cidr === selectedSubnetCidr.value)
+      const ids = new Set(sub?.device_ids ?? [])
+      if (sub?.vlan_id !== null && sub?.vlan_id !== undefined) {
+        const vlan = snapshot.value.vlans.find((v) => v.vlan_id === sub.vlan_id)
+        vlan?.device_ids.forEach((id) => ids.add(id))
+      }
+      return ids
+    }
+    return null
+  })
+
+  const highlightedLinkIds = computed<Set<string> | null>(() => {
+    if (!snapshot.value) return null
+    if (selectedVlanId.value !== null) {
+      const vlan = snapshot.value.vlans.find((v) => v.vlan_id === selectedVlanId.value)
+      return new Set(vlan?.link_ids ?? [])
+    }
+    if (selectedSubnetCidr.value !== null) {
+      const sub = snapshot.value.subnets.find((s) => s.cidr === selectedSubnetCidr.value)
+      if (sub?.vlan_id !== null && sub?.vlan_id !== undefined) {
+        const vlan = snapshot.value.vlans.find((v) => v.vlan_id === sub.vlan_id)
+        return new Set(vlan?.link_ids ?? [])
+      }
+      return new Set()
+    }
+    return null
+  })
+
+  async function loadSites() {
+    loading.value = true
+    error.value = null
+    try {
+      sites.value = await api.listSites()
+      if (sites.value.length > 0 && !activeSiteId.value) {
+        const preferred = sites.value.find((s) => s.id === 'work') ?? sites.value[0]
+        await selectSite(preferred.id)
+      }
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function selectSite(siteId: string) {
+    activeSiteId.value = siteId
+    selectedDeviceId.value = null
+    selectedLinkId.value = null
+    selectedVlanId.value = null
+    selectedSubnetCidr.value = null
+    loading.value = true
+    error.value = null
+    try {
+      const snap = await api.getTopology(siteId)
+      snapshot.value = snap
+      hiddenNodeIds.value = [...(snap.hidden_node_ids ?? [])]
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function runDiscovery() {
+    if (!activeSiteId.value) return
+    discovering.value = true
+    error.value = null
+    try {
+      const snap = await api.discoverSite(activeSiteId.value)
+      snapshot.value = snap
+      hiddenNodeIds.value = [...(snap.hidden_node_ids ?? [])]
+      sites.value = await api.listSites()
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      discovering.value = false
+    }
+  }
+
+  async function persistHiddenNodes(ids: string[]) {
+    hiddenNodeIds.value = Array.from(new Set(ids))
+    if (snapshot.value) {
+      snapshot.value.hidden_node_ids = [...hiddenNodeIds.value]
+    }
+    if (!activeSiteId.value) return
+    try {
+      await api.saveHiddenNodes(activeSiteId.value, hiddenNodeIds.value)
+    } catch {
+      // Non-fatal UI preference save
+    }
+  }
+
+  async function hideNode(id: string) {
+    if (selectedDeviceId.value === id) {
+      selectedDeviceId.value = null
+    }
+    await persistHiddenNodes([...hiddenNodeIds.value, id])
+  }
+
+  async function unhideNode(id: string) {
+    await persistHiddenNodes(hiddenNodeIds.value.filter((x) => x !== id))
+  }
+
+  async function unhideAllNodes() {
+    await persistHiddenNodes([])
+  }
+
+  async function persistPositions(positions: Record<string, NodePosition>) {
+    if (!activeSiteId.value) return
+    if (snapshot.value) {
+      snapshot.value.positions = { ...snapshot.value.positions, ...positions }
+    }
+    try {
+      await api.saveLayout(activeSiteId.value, snapshot.value?.positions ?? positions)
+    } catch {
+      // Non-fatal UI preference save
+    }
+  }
+
+  function toggleVlanFilter(vlanId: number) {
+    selectedSubnetCidr.value = null
+    selectedVlanId.value = selectedVlanId.value === vlanId ? null : vlanId
+  }
+
+  function toggleSubnetFilter(cidr: string) {
+    selectedVlanId.value = null
+    selectedSubnetCidr.value = selectedSubnetCidr.value === cidr ? null : cidr
+  }
+
+  function clearFilters() {
+    selectedVlanId.value = null
+    selectedSubnetCidr.value = null
+  }
+
+  function selectDevice(id: string | null) {
+    selectedLinkId.value = null
+    selectedDeviceId.value = id
+  }
+
+  function selectLink(id: string | null) {
+    selectedDeviceId.value = null
+    selectedLinkId.value = id
+  }
+
+  return {
+    sites,
+    activeSiteId,
+    activeSite,
+    snapshot,
+    loading,
+    discovering,
+    error,
+    selectedVlanId,
+    selectedSubnetCidr,
+    hideUnnamedEndpoints,
+    showInferredLinks,
+    edgeRoutingMode,
+    hiddenNodeIds,
+    hiddenDevices,
+    unnamedEndpointCount,
+    inferredLinkCount,
+    visibleDevices,
+    visibleLinks,
+    selectedDeviceId,
+    selectedLinkId,
+    selectedDevice,
+    selectedLink,
+    highlightedDeviceIds,
+    highlightedLinkIds,
+    loadSites,
+    selectSite,
+    runDiscovery,
+    persistPositions,
+    hideNode,
+    unhideNode,
+    unhideAllNodes,
+    toggleVlanFilter,
+    toggleSubnetFilter,
+    clearFilters,
+    selectDevice,
+    selectLink,
+  }
+})

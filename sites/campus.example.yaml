@@ -1,0 +1,55 @@
+# Copy this file to sites/<your-site>.yaml (gitignored) and adjust to match your network.
+# Credentials use ${ENV_VAR} expansion from .env or your shell environment.
+
+id: campus
+name: "Campus Network (Example)"
+description: "Example SonicWall firewall and Arista EOS switches (read-only discovery)."
+read_only: true
+
+devices:
+  # SonicWall firewall — uses SonicOS REST API (read-only) with optional SNMP fallback
+  - id: fw-edge-01
+    hostname: fw-edge-01
+    host: 192.168.1.1
+    driver: sonicwall          # Or use "snmp" if REST API is disabled
+    role: firewall
+    vendor: SonicWall
+    username: ${CAMPUS_SONICWALL_USER}
+    password: ${CAMPUS_SONICWALL_PASS}
+    snmp_community: ${CAMPUS_SNMP_COMMUNITY}
+    optional_args:
+      port: 443
+      verify_ssl: false
+
+  # Arista EOS switches — uses NAPALM 'eos' driver over SSH (port 22) or eAPI (HTTPS/HTTP)
+  - id: arista-core-01
+    hostname: arista-core-01
+    host: 10.0.10.2
+    driver: napalm
+    napalm_driver: eos
+    role: core_switch
+    vendor: Arista
+    username: ${CAMPUS_ARISTA_USER}
+    password: ${CAMPUS_ARISTA_PASS}
+    optional_args:
+      transport: ssh           # Uses SSH/Netmiko (no eAPI/HTTPS required)
+      port: 22
+      # force_no_enable: true  # Uncomment if using a read-only account without enable mode
+      # enable_password: ${CAMPUS_ARISTA_ENABLE}
+      # --- Or for eAPI over HTTPS instead of SSH: ---
+      # transport: https
+      # port: 443
+      # enforce_verification: false  # Required for self-signed Arista eAPI certs
+
+  - id: arista-access-01
+    hostname: arista-access-01
+    host: 10.0.10.11
+    driver: napalm
+    napalm_driver: eos
+    role: access_switch
+    vendor: Arista
+    username: ${CAMPUS_ARISTA_USER}
+    password: ${CAMPUS_ARISTA_PASS}
+    optional_args:
+      transport: ssh
+      port: 22

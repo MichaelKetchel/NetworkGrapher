@@ -1,0 +1,755 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { AlertTriangle, Cable, EyeOff, Info, Layers, Link2, Network, Server, X, Zap } from 'lucide-vue-next'
+import { useTopologyStore } from '../stores/topology'
+
+const store = useTopologyStore()
+const hideVirtualInterfaces = ref(false)
+
+const isVirtualIface = (name: string) =>
+  /^(vlan|loopback|lo\d|null|tunnel|vxlan)/i.test(name.trim())
+
+const filteredInterfaces = computed(() => {
+  const ifaces = store.selectedDevice?.interfaces ?? []
+  if (!hideVirtualInterfaces.value) return ifaces
+  return ifaces.filter((i) => !isVirtualIface(i.name))
+})
+
+const deviceNameById = computed(() => {
+  const map: Record<string, string> = {}
+  for (const d of store.snapshot?.devices ?? []) {
+    map[d.id] = d.hostname
+  }
+  return map
+})
+
+const selectedDeviceHaPeers = computed(() => {
+  const dev = store.selectedDevice
+  if (!dev?.ha_group_id || !store.snapshot) return []
+  return store.snapshot.devices.filter(
+    (d) => d.id !== dev.id && d.ha_group_id === dev.ha_group_id
+  )
+})
+
+function formatHaLabel(groupId: string): string {
+  return groupId.includes(':') ? groupId.split(':', 2)[1] : groupId
+}
+
+function formatSpeed(mbps: number | null): string {
+  if (!mbps) return '—'
+  return mbps >= 1000 ? `${mbps / 1000}G` : `${mbps}M`
+}
+</script>
+
+<template>
+  <aside class="inspector">
+    <!-- DEVICE INSPECTOR -->
+    <template v-if="store.selectedDevice">
+      <div class="inspector-header">
+        <div>
+          <div class="eyebrow"><Server :size="12" /> Device</div>
+          <h2>{{ store.selectedDevice.hostname }}</h2>
+        </div>
+        <div class="header-actions">
+          <button
+            class="hide-btn"
+            title="Hide this node and its links from the topology view and layout"
+            @click="store.hideNode(store.selectedDevice.id)"
+          >
+            <EyeOff :size="13" /> Hide
+          </button>
+          <button class="icon-btn" title="Close" @click="store.selectDevice(null)">
+            <X :size="16" />
+          </button>
+        </div>
+      </div>
+
+      <div class="section kv-grid">
+        <div><span>Management IP</span><strong class="mono">{{ store.selectedDevice.management_ip }}</strong></div>
+        <div><span>Driver</span><strong class="mono">{{ store.selectedDevice.driver_used }}</strong></div>
+        <div><span>Vendor</span><strong>{{ store.selectedDevice.vendor }}</strong></div>
+        <div><span>Model</span><strong>{{ store.selectedDevice.model }}</strong></div>
+        <div><span>OS Version</span><strong>{{ store.selectedDevice.os_version || '—' }}</strong></div>
+        <div><span>Serial</span><strong class="mono">{{ store.selectedDevice.serial_number || '—' }}</strong></div>
+      </div>
+
+      <div v-if="store.selectedDevice.ha_group_id" class="section">
+        <h3><Link2 :size="13" /> HA / MLAG</h3>
+        <div class="kv-grid">
+          <div>
+            <span>Domain / Group</span>
+            <strong class="mono">{{ formatHaLabel(store.selectedDevice.ha_group_id) }}</strong>
+          </div>
+          <div>
+            <span>State</span>
+            <strong
+              :class="
+                store.selectedDevice.ha_state === 'active' || store.selectedDevice.ha_state === 'configured'
+                  ? 'text-ok'
+                  : 'text-warn'
+              "
+            >
+              {{ store.selectedDevice.ha_state || 'active' }}
+            </strong>
+          </div>
+          <div v-if="store.selectedDevice.ha_peer_link">
+            <span>Peer-Link</span>
+            <strong class="mono">{{ store.selectedDevice.ha_peer_link }}</strong>
+          </div>
+          <div v-if="store.selectedDevice.ha_system_id">
+            <span>System ID</span>
+            <strong class="mono">{{ store.selectedDevice.ha_system_id }}</strong>
+          </div>
+        </div>
+        <div v-if="selectedDeviceHaPeers.length" class="peer-row">
+          <span class="hint">Paired with:</span>
+          <button
+            v-for="peer in selectedDeviceHaPeers"
+            :key="peer.id"
+            class="chip"
+            @click="store.selectDevice(peer.id)"
+          >
+            {{ peer.hostname }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="store.selectedDevice.error" class="alert alert-error">
+        <AlertTriangle :size="14" />
+        <span>{{ store.selectedDevice.error }}</span>
+      </div>
+
+      <div v-for="(w, i) in store.selectedDevice.warnings" :key="i" class="alert alert-warn">
+        <AlertTriangle :size="14" />
+        <span>{{ w }}</span>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <h3>Interfaces ({{ filteredInterfaces.length }}/{{ store.selectedDevice.interfaces.length }})</h3>
+          <label class="inline-toggle">
+            <input v-model="hideVirtualInterfaces" type="checkbox" />
+            <span>Hide Vlan/SVIs</span>
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Port</th>
+                <th>Speed</th>
+                <th>VLANs / IPs</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="iface in filteredInterfaces" :key="iface.name">
+                <td>
+                  <div class="port-cell">
+                    <span class="dot" :class="iface.is_up ? 'dot-up' : 'dot-down'" />
+                    <span class="mono">{{ iface.name }}</span>
+                  </div>
+                  <div v-if="iface.description" class="subtext">{{ iface.description }}</div>
+                </td>
+                <td class="mono">
+                  {{ formatSpeed(iface.speed_mbps) }}
+                  <div v-if="iface.poe_watts" class="poe-tag">
+                    <Zap :size="10" /> {{ iface.poe_watts }}W
+                  </div>
+                </td>
+                <td>
+                  <div v-for="ip in iface.ip_addresses" :key="ip" class="mono ip-line">{{ ip }}</div>
+                  <div v-if="iface.tagged_vlans.length" class="vlan-line">
+                    Trunk<span v-if="iface.trunk_allows_all"> (ALL)</span>: {{ iface.tagged_vlans.join(', ') }}
+                  </div>
+                  <div v-else-if="iface.access_vlan" class="vlan-line">
+                    Access: VLAN {{ iface.access_vlan }}
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div v-if="store.selectedDevice.routes.length" class="section">
+        <h3>Routes ({{ store.selectedDevice.routes.length }})</h3>
+        <div class="chip-list">
+          <div v-for="(r, idx) in store.selectedDevice.routes" :key="idx" class="route-row mono">
+            <span>{{ r.destination }}</span>
+            <span class="subtext">via {{ r.next_hop || r.interface || r.protocol }}</span>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- LINK INSPECTOR -->
+    <template v-else-if="store.selectedLink">
+      <div class="inspector-header">
+        <div>
+          <div class="eyebrow"><Cable :size="12" /> Link ({{ store.selectedLink.link_type }})</div>
+          <h2>
+            {{ deviceNameById[store.selectedLink.source_id] || store.selectedLink.source_id }}
+            ↔
+            {{ deviceNameById[store.selectedLink.target_id] || store.selectedLink.target_id }}
+          </h2>
+        </div>
+        <button class="icon-btn" title="Close" @click="store.selectLink(null)">
+          <X :size="16" />
+        </button>
+      </div>
+
+      <div v-if="store.selectedLink.vlan_mismatch.length" class="alert alert-warn">
+        <AlertTriangle :size="15" class="alert-icon" />
+        <div class="diff-block">
+          <strong>VLAN Trunk Mismatch</strong>
+          <div v-if="store.selectedLink.source_only_vlans?.length" class="diff-line">
+            Only on
+            <strong>{{ deviceNameById[store.selectedLink.source_id] || store.selectedLink.source_id }}</strong>:
+            <span class="mono">{{ store.selectedLink.source_only_vlans.join(', ') }}</span>
+          </div>
+          <div v-if="store.selectedLink.target_only_vlans?.length" class="diff-line">
+            Only on
+            <strong>{{ deviceNameById[store.selectedLink.target_id] || store.selectedLink.target_id }}</strong>:
+            <span class="mono">{{ store.selectedLink.target_only_vlans.join(', ') }}</span>
+          </div>
+          <div
+            v-if="!store.selectedLink.source_only_vlans?.length && !store.selectedLink.target_only_vlans?.length"
+            class="diff-line"
+          >
+            VLAN(s) <span class="mono">{{ store.selectedLink.vlan_mismatch.join(', ') }}</span> configured on only one side.
+          </div>
+        </div>
+      </div>
+
+      <div v-if="store.selectedLink.pruned_vlans?.length" class="alert alert-info">
+        <Info :size="15" class="alert-icon" />
+        <div class="diff-block">
+          <strong>Trunk Pruning ({{ store.selectedLink.pruned_vlans.length }} VLANs)</strong>
+          <div class="diff-line">
+            Allowed via <code>trunk allowed vlan ALL</code> on one side but not defined on the neighbor switch (normal, not a mismatch):
+            <span class="mono">{{ store.selectedLink.pruned_vlans.join(', ') }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section kv-grid">
+        <div><span>Source Port</span><strong class="mono">{{ store.selectedLink.source_interface }}</strong></div>
+        <div><span>Target Port</span><strong class="mono">{{ store.selectedLink.target_interface }}</strong></div>
+        <div><span>Speed</span><strong class="mono">{{ formatSpeed(store.selectedLink.speed_mbps) }}</strong></div>
+        <div><span>Discovery</span><strong class="mono">{{ store.selectedLink.discovery_source }}</strong></div>
+        <div><span>Members</span><strong>{{ store.selectedLink.member_links }}</strong></div>
+        <div><span>Mode</span><strong>{{ store.selectedLink.is_trunk ? 'Trunk' : 'Access / Routed' }}</strong></div>
+      </div>
+
+      <div v-if="store.selectedLink.vlans.length" class="section">
+        <h3>Carried VLANs</h3>
+        <div class="chip-list">
+          <button
+            v-for="vid in store.selectedLink.vlans"
+            :key="vid"
+            class="chip"
+            :class="{
+              active: store.selectedVlanId === vid,
+              mismatch: store.selectedLink.vlan_mismatch.includes(vid),
+              pruned: store.selectedLink.pruned_vlans?.includes(vid),
+            }"
+            :title="
+              store.selectedLink.vlan_mismatch.includes(vid)
+                ? 'Configured on only one side of this trunk'
+                : store.selectedLink.pruned_vlans?.includes(vid)
+                  ? 'Pruned (allowed via ALL on one side, not defined on neighbor)'
+                  : 'Carried on both sides'
+            "
+            @click="store.toggleVlanFilter(vid)"
+          >
+            VLAN {{ vid }}
+          </button>
+        </div>
+      </div>
+    </template>
+
+    <!-- SITE OVERVIEW (HA Groups, VLANs, Subnets, Warnings) -->
+    <template v-else-if="store.snapshot">
+      <div class="inspector-header">
+        <div>
+          <div class="eyebrow"><Network :size="12" /> Site Overview</div>
+          <h2>{{ store.snapshot.site_name }}</h2>
+        </div>
+      </div>
+
+      <div v-if="store.snapshot.warnings.length" class="section">
+        <h3><AlertTriangle :size="13" /> Warnings ({{ store.snapshot.warnings.length }})</h3>
+        <div v-for="(w, i) in store.snapshot.warnings" :key="i" class="alert alert-warn">
+          <span>{{ w }}</span>
+        </div>
+      </div>
+
+      <div v-if="store.snapshot.ha_groups?.length" class="section">
+        <h3><Link2 :size="13" /> HA / MLAG Pairs ({{ store.snapshot.ha_groups.length }})</h3>
+        <div class="list-stack">
+          <div v-for="grp in store.snapshot.ha_groups" :key="grp.id" class="ha-card">
+            <div class="list-title">
+              <span class="mono">{{ grp.protocol.toUpperCase() }} · {{ grp.name }}</span>
+              <span class="tag" :class="grp.state === 'active' || grp.state === 'configured' ? 'tag-ok' : 'tag-warn'">
+                {{ grp.state }}
+              </span>
+            </div>
+            <div class="chip-list" style="margin-top: 6px">
+              <button
+                v-for="did in grp.device_ids"
+                :key="did"
+                class="chip"
+                @click="store.selectDevice(did)"
+              >
+                {{ deviceNameById[did] || did }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <h3><Layers :size="13" /> VLANs ({{ store.snapshot.vlans.length }})</h3>
+          <span class="hint">Click to trace</span>
+        </div>
+        <div class="list-stack">
+          <button
+            v-for="v in store.snapshot.vlans"
+            :key="v.vlan_id"
+            class="list-item"
+            :class="{ active: store.selectedVlanId === v.vlan_id }"
+            @click="store.toggleVlanFilter(v.vlan_id)"
+          >
+            <div class="list-title">
+              <span class="mono">VLAN {{ v.vlan_id }}</span>
+              <span class="name-muted">{{ v.name }}</span>
+            </div>
+            <div class="subtext">
+              {{ v.device_ids.length }} devices · {{ v.link_ids.length }} links
+              <span v-if="v.subnets.length"> · {{ v.subnets.join(', ') }}</span>
+            </div>
+          </button>
+          <div v-if="store.snapshot.vlans.length === 0" class="subtext">No VLANs discovered yet.</div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <h3><Network :size="13" /> L3 Subnets ({{ store.snapshot.subnets.length }})</h3>
+          <span class="hint">Click to trace</span>
+        </div>
+        <div class="list-stack">
+          <button
+            v-for="sub in store.snapshot.subnets"
+            :key="sub.cidr"
+            class="list-item"
+            :class="{ active: store.selectedSubnetCidr === sub.cidr }"
+            @click="store.toggleSubnetFilter(sub.cidr)"
+          >
+            <div class="list-title">
+              <span class="mono">{{ sub.cidr }}</span>
+              <span v-if="sub.vlan_id" class="tag">VLAN {{ sub.vlan_id }}</span>
+            </div>
+            <div class="subtext">
+              {{ sub.device_ids.length }} L3 nodes · {{ sub.arp_host_count }} ARP hosts
+              <span v-if="sub.gateway_device_ids.length">
+                · GW: {{ sub.gateway_device_ids.map((g) => deviceNameById[g] || g).join(', ') }}
+              </span>
+            </div>
+          </button>
+          <div v-if="store.snapshot.subnets.length === 0" class="subtext">No subnets discovered yet.</div>
+        </div>
+      </div>
+    </template>
+  </aside>
+</template>
+
+<style scoped>
+.inspector {
+  width: 360px;
+  flex-shrink: 0;
+  background: #0f172a;
+  border-left: 1px solid #1e293b;
+  overflow-y: auto;
+  padding: 16px;
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.inspector-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  border-bottom: 1px solid #1e293b;
+  padding-bottom: 12px;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+
+h2 {
+  margin: 0;
+  font-size: 16px;
+  color: #f8fafc;
+}
+
+h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.hint {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #94a3b8;
+  cursor: pointer;
+  user-select: none;
+}
+
+.inline-toggle input {
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hide-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #cbd5e1;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.hide-btn:hover {
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.icon-btn {
+  background: transparent;
+  border: 1px solid #334155;
+  color: #94a3b8;
+  border-radius: 6px;
+  padding: 4px;
+  cursor: pointer;
+  display: inline-flex;
+}
+.icon-btn:hover {
+  color: #f8fafc;
+  border-color: #475569;
+}
+
+.kv-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  background: #111827;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 12px;
+}
+
+.kv-grid span {
+  display: block;
+  font-size: 10px;
+  color: #64748b;
+  margin-bottom: 2px;
+}
+
+.kv-grid strong {
+  color: #e2e8f0;
+  word-break: break-word;
+}
+
+.alert {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  line-height: 1.4;
+}
+.alert-warn {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+}
+.alert-error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+
+.table-wrap {
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+th {
+  text-align: left;
+  padding: 6px 8px;
+  background: #111827;
+  color: #94a3b8;
+  border-bottom: 1px solid #1e293b;
+}
+
+td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #1e293b;
+  vertical-align: top;
+}
+
+tr:last-child td {
+  border-bottom: none;
+}
+
+.port-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.dot-up {
+  background: #22c55e;
+}
+.dot-down {
+  background: #64748b;
+}
+
+.subtext {
+  font-size: 11px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.ip-line {
+  color: #93c5fd;
+}
+
+.vlan-line {
+  color: #cbd5e1;
+  font-size: 10px;
+}
+
+.poe-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: #fcd34d;
+  font-size: 10px;
+  margin-top: 2px;
+}
+
+.list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.list-item {
+  width: 100%;
+  text-align: left;
+  background: #111827;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.list-item:hover {
+  border-color: #334155;
+  background: #151f32;
+}
+
+.list-item.active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.list-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.name-muted {
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.tag {
+  font-size: 10px;
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  background: #111827;
+  border: 1px solid #334155;
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.chip.active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  color: #e0f2fe;
+}
+.chip.mismatch {
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+.chip.pruned {
+  border-style: dashed;
+  border-color: #334155;
+  color: #64748b;
+}
+
+.alert-info {
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+}
+
+.alert-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.diff-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.diff-line {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.diff-line code {
+  background: rgba(15, 23, 42, 0.65);
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 10px;
+}
+
+.peer-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ha-card {
+  background: #111827;
+  border: 1px dashed rgba(99, 102, 241, 0.4);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.tag-ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+
+.tag-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+
+.text-ok {
+  color: #86efac !important;
+}
+
+.text-warn {
+  color: #fde68a !important;
+}
+
+.route-row {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  background: #111827;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+</style>

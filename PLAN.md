@@ -1,0 +1,102 @@
+# NetworkGrapher — Project Plan & Roadmap
+
+Vendor-agnostic network discovery, interactive multi-layer topology visualization (L1/L2, VLANs, LAGs, HA/MLAG, L3 subnets), and future configuration backup & guarded rollout tooling — with strict **per-site isolation** (`demo`, `site-a`, `site-b`, etc.) and **read-only safety by default**.
+
+---
+
+## Core Design Principles
+
+1. **Read-Only by Default:** `NG_READ_ONLY=true` globally and per-site until Phase 3 write workflows are explicitly enabled and confirmed. Every Phase 1/2 driver uses strictly read-only commands (`show ...`, HTTP `GET`, SNMP `GET`/`WALK`).
+2. **Per-Site Isolation:** Inventories (`sites/<site>.yaml`, gitignored for private sites), credentials (`.env`), SQLite topology snapshots, saved canvas layouts, and hidden-node filters are isolated per site.
+3. **Vendor-Agnostic Canonical Schema:** Every driver normalizes raw device output into [`DeviceFactSheet`](src/networkgrapher/models/topology.py) so stitching, VLAN validation, HA grouping, and the Vue 3 UI work identically across Arista, SonicWall, OPNsense, Ruckus/Brocade ICX, TP-Link, TRENDnet, and Proxmox.
+
+---
+
+## Phase 1 — Read-Only Discovery & Interactive Topology ✅
+
+- [x] **Backend Core:** Python 3.14 + FastAPI + Pydantic v2 + NetworkX + SQLite (`data/networkgrapher.db`)
+- [x] **Multi-Site Inventory:** Per-site YAML configs with `${ENV_VAR}` credential expansion and per-device credential support
+- [x] **Drivers (Read-Only):**
+  - [x] `arista_ssh` — Native EOS `show ... | json` over SSH (works on older EOS and unprivileged `>` prompts; interfaces, switchports, `trunk_allows_all`, Port-Channels, LLDP, ARP, MAC table, routes, `show mlag | json`)
+  - [x] `napalm` — Strictly read-only NAPALM getters with automatic fallback to `arista_ssh` on older EOS
+  - [x] `sonicwall` — SonicOS 7.x REST API (Bearer JWT auth, `/arp/entries`, subinterface VLAN rollup onto parent trunk port, SNMP fallback)
+  - [x] `snmp` — Universal SNMP v2c baseline (`IF-MIB`, `IP-MIB`, `ARP`, `LLDP-MIB`, `Q-BRIDGE-MIB` VLAN names & PVIDs)
+  - [x] `demo` — Built-in sample site for offline testing
+- [x] **Topology Stitcher (`stitcher.py`):**
+  - [x] Quote-normalized LLDP deduplication + uninventoried neighbor stubs
+  - [x] Asymmetric & symmetric Port-Channel/LAG collapsing
+  - [x] Cross-device ARP-assisted MAC-table link inference (nearest-port heuristic, transit/SVI safe)
+  - [x] Smart directional VLAN mismatch detection (`source_only_vlans`, `target_only_vlans`) with `trunk allowed vlan ALL` pruning (`pruned_vlans`)
+  - [x] Automatic MLAG / HA cluster assembly (`ha_groups`, plus manual `ha_group` override in site YAML)
+- [x] **Vue 3 + Vue Flow Frontend (`frontend/`):**
+  - [x] Site switcher, Read-Only indicator, on-demand discovery trigger
+  - [x] Hierarchical top-down ELK auto-layout with HA/MLAG super-node grouping and persistent drag-and-drop layouts
+  - [x] Draggable HA / MLAG container boxes (`HaGroupNode`)
+  - [x] Dynamic spread port handles (`top/bottom/left/right`) sorted by neighbor coordinates + PCB-style orthogonal fanout (high-fanout ready)
+  - [x] Curved vs. Staggered Orthogonal edge toggle, speed-based link color coding + legend, hover-to-focus with inline port labels
+  - [x] Hide/Unhide nodes (persisted per site), Hide MAC-only LLDP endpoints, Show/Hide MAC-inferred links, Hide Vlan/SVIs toggle
+  - [x] Inspector panel for Devices (with MLAG/HA details), Links (with directional VLAN diffs + pruned VLAN info), and Site Overview (VLAN/L3 subnet tracing)
+
+---
+
+## Phase 1.5 — Multi-Vendor Driver Expansion & Hardening 🚧 (In Progress)
+
+Additional vendor coverage: **OPNsense** (API + optional SSH), **Brocade/Ruckus ICX** (SSH), **TP-Link** (SNMP + SSH), and **TRENDnet** (SNMP + SSH).
+
+- [x] **OPNsense Read-Only Driver (`opnsense`):**
+  - [x] REST API key/secret (`GET /api/interfaces/overview/export` + optional firmware/ARP/routes, HTTP `GET` only)
+  - [ ] Optional read-only SSH fallback if an endpoint isn't exposed via API
+- [x] **Brocade / Ruckus ICX Read-Only SSH Driver (`ruckus_icx`):**
+  - [x] Netmiko (`ruckus_fastiron`) read-only commands: `show version`, `show interfaces brief`, `show vlan`, `show lag brief`, `show lldp neighbors detail`, `show mac-address`, `show inline power` (PoE watts), `show arp`, `show ip`
+- [ ] **SNMP v2c Driver Depth (`snmp`):**
+  - [x] Safe LLDP local/remote port decoding (handles binary MAC-encoded `lldpLocPortId` via `lldpLocPortDesc`)
+  - [ ] `Q-BRIDGE-MIB` egress & untagged VLAN port bitmaps (`dot1qVlanCurrentEgressPorts` / `dot1qVlanCurrentUntaggedPorts`) for full trunk VLAN visibility
+  - [ ] `Q-BRIDGE-MIB` / `BRIDGE-MIB` FDB MAC table (`dot1qTpFdbPort` + `dot1dBasePortIfIndex`) for MAC-table link inference on SNMP switches
+  - [ ] `POWER-ETHERNET-MIB` PoE status & watt draw
+- [x] **TP-Link & TRENDnet Driver Support:**
+  - [x] `tplink_ssh` — Read-only TP-Link JetStream / Omada SSH driver (interfaces, VLANs, switchports, live PoE watts, MAC table, LLDP)
+  - [x] `trendnet_ssh` — Read-only TRENDnet managed switch SSH driver (interfaces, VLANs, LAGs, LLDP, MAC table, SVI IPs)
+- [ ] **Small UI & Stitcher Polish:**
+  - [ ] Surface collected PoE wattage totals/per-port draw in `DeviceNode.vue` and `InspectorPanel.vue`
+  - [ ] Handle untagged native VLAN `1` on router parent trunk interfaces without flagging a false mismatch warning
+- [ ] **Automated Test Suite (`pytest`):**
+  - [ ] Unit tests for `stitcher.py` (VLAN directional diffs, `ALL` pruning, LAG collapsing, MAC inference, HA groups) and driver parsers using captured sanitized fixtures
+
+---
+
+## Phase 1.6 — Edge Devices & Virtualization Layer
+
+- [ ] **Proxmox VE Read-Only Driver (`proxmox`):**
+  - [ ] Poll Proxmox API token (read-only `PVEAuditor` role) for cluster nodes, physical NICs/bonds, VLAN-aware Linux/OVS bridges, and QEMU VMs / LXC containers
+- [ ] **Collapsible / Toggleable Edge Layer in UI:**
+  - [ ] Toggle to show/hide hypervisors & guests without cluttering the core network view (leveraging the spread-handle high-fanout layout)
+
+---
+
+## Phase 2 — Read-Only Operations: Backups, Diffing & Drift Detection
+
+- [ ] **Running-Config Backups:** Read-only `show running-config` / API config export stored per site with timestamped history (SQLite + optional Git repo export)
+- [ ] **Config Diff Viewer:** Side-by-side diff between historical snapshots in the UI
+- [ ] **Topology Drift Alerts:** Compare consecutive `TopologySnapshot` runs to surface new/missing links, speed downgrades (e.g., 10G → 1G), new VLAN mismatches, or MLAG state degradation
+
+---
+
+## Phase 3 — Guarded Write & Rollout Workflows (Opt-In Only)
+
+- [ ] **Strict Safety Gates:** Requires `NG_READ_ONLY=false`, per-site `read_only: false`, explicit dry-run diff preview, and interactive confirmation before any change is pushed
+- [ ] **Automatic Pre-Change Backups & Rollback:** Capture running config prior to every write; support rollback on validation failure
+- [ ] **Targeted Operations:**
+  - [ ] Bulk VLAN / trunk allowed-list remediation (e.g., fixing detected directional VLAN mismatches)
+  - [ ] Access port VLAN assignment & PoE cycle/toggle
+  - [ ] Scoped multi-switch rollout plans with post-change read-only verification
+
+---
+
+## Stretch Goals — NetBox Integration
+
+- [ ] **NetBox Read-Only Inventory Source (Pull):**
+  - [ ] Optional `inventory_source: netbox` per site to pull devices, primary management IPs, roles, vendors/models, site/rack/location metadata, and custom fields from NetBox (avoiding duplicate manual YAML maintenance)
+  - [ ] Keep secrets/credentials resolved locally via `.env` or secret references rather than storing passwords in NetBox
+- [ ] **NetBox Sync & Reconciliation (Push — Gated):**
+  - [ ] Dry-run diff comparing discovered live state vs. NetBox (interfaces, MACs, LLDP cables, LAGs, VLANs, IP addresses/prefixes, serial numbers, OS versions)
+  - [ ] Selective, user-approved updates back into NetBox so NetBox stays an accurate source of truth

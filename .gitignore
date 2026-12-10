@@ -1,0 +1,31 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Secrets, private notes & local site inventories
+.env
+.env.*
+!.env.example
+HANDOFF.md
+sites/*.yaml
+!sites/demo.yaml
+!sites/*.example.yaml
+
+# Runtime data (SQLite DBs, snapshots, future backups)
+data/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Editor / IDE / Agent tooling / OS
+.idea/
+skills/
+.DS_Store
+*.swp

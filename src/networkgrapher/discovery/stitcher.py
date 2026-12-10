@@ -1,0 +1,526 @@
+"""NetworkX topology stitcher: LLDP + MAC inference + LAG collapsing + VLAN & L3 correlation."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from collections import defaultdict
+from datetime import datetime, timezone
+
+import networkx as nx
+
+from networkgrapher.models.site import SiteConfig
+from networkgrapher.models.topology import (
+    DeviceFactSheet,
+    DeviceRole,
+    DeviceStatus,
+    HaGroupInfo,
+    InterfaceInfo,
+    LinkType,
+    NodePosition,
+    SubnetInfo,
+    TopologyLink,
+    TopologySnapshot,
+    VlanSummary,
+)
+
+
+def _norm_host(name: str) -> str:
+    """Normalize hostnames for matching (strip FQDN domain suffix, lowercase)."""
+    return name.strip().lower().split(".")[0]
+
+
+def _norm_if(name: str) -> str:
+    """Normalize common interface abbreviations and strip vendor quotes for matching."""
+    cleaned = name.strip().strip("\"'").strip().lower()
+    cleaned = re.sub(r"^ethernet", "eth", cleaned)
+    cleaned = re.sub(r"^et(?=\d)", "eth", cleaned)
+    cleaned = re.sub(r"^gigabitethernet", "gi", cleaned)
+    cleaned = re.sub(r"^tengigabitethernet", "te", cleaned)
+    return cleaned
+
+
+def _is_virtual_interface(name: str) -> bool:
+    """Return True for L3 virtual interfaces (SVIs, Loopbacks) that are not physical cables."""
+    lower = name.strip().lower()
+    return lower.startswith(("vlan", "loopback", "lo", "null", "tunnel", "vxlan"))
+
+
+def _iface_vlans(iface: InterfaceInfo | None) -> set[int]:
+    if iface is None:
+        return set()
+    vlans = set(iface.tagged_vlans)
+    if iface.access_vlan is not None:
+        vlans.add(iface.access_vlan)
+    return vlans
+
+
+def _find_interface(device: DeviceFactSheet, iface_name: str) -> InterfaceInfo | None:
+    if not iface_name:
+        return None
+    target_norm = _norm_if(iface_name)
+    for iface in device.interfaces:
+        if iface.name == iface_name or _norm_if(iface.name) == target_norm:
+            return iface
+    return None
+
+
+def build_topology_snapshot(
+    site: SiteConfig,
+    collected_devices: list[DeviceFactSheet],
+    saved_positions: dict[str, NodePosition] | None = None,
+) -> TopologySnapshot:
+    """Correlate raw device facts into a unified L1/L2/VLAN/L3 TopologySnapshot."""
+    devices_by_id: dict[str, DeviceFactSheet] = {d.id: d for d in collected_devices}
+    # Apply manual ha_group overrides from site YAML if driver didn't detect one
+    for target in site.devices:
+        if target.ha_group and target.id in devices_by_id and not devices_by_id[target.id].ha_group_id:
+            devices_by_id[target.id].ha_group_id = target.ha_group
+            devices_by_id[target.id].ha_state = devices_by_id[target.id].ha_state or "configured"
+
+    defined_vlans_by_dev: dict[str, set[int]] = {}
+    for d in collected_devices:
+        dev_vlans = {v.vlan_id for v in d.vlans}
+        for iface in d.interfaces:
+            dev_vlans |= _iface_vlans(iface)
+        defined_vlans_by_dev[d.id] = dev_vlans
+
+    host_lookup: dict[str, str] = {}
+    # Only map non-virtual (physical/port-channel) interface MACs for MAC link inference
+    mac_to_device_iface: dict[str, tuple[str, str]] = {}
+    # Map every device's L3 IP addresses -> (device_id, parent_physical_interface_name)
+    ip_to_device_iface: dict[str, tuple[str, str]] = {}
+
+    def _parent_phys_iface(iface_name: str) -> str:
+        # Convert subinterfaces like "X20:V516" or "igb0.20" to their parent physical port
+        if ":V" in iface_name:
+            return iface_name.split(":V", 1)[0]
+        if "." in iface_name and not _is_virtual_interface(iface_name):
+            return iface_name.split(".", 1)[0]
+        return iface_name
+
+    for dev in collected_devices:
+        host_lookup[_norm_host(dev.hostname)] = dev.id
+        host_lookup[_norm_host(dev.id)] = dev.id
+        for iface in dev.interfaces:
+            if iface.mac_address and not _is_virtual_interface(iface.name):
+                mac_to_device_iface[iface.mac_address.lower()] = (dev.id, iface.name)
+            for cidr in iface.ip_addresses:
+                ip_only = cidr.split("/", 1)[0]
+                parent_if = _parent_phys_iface(iface.name)
+                if ip_only and not _is_virtual_interface(parent_if):
+                    ip_to_device_iface[ip_only] = (dev.id, parent_if)
+
+    # Cross-correlate ARP tables across all devices to learn MACs of non-LLDP firewalls/routers
+    # (e.g., if a switch ARP entry resolves firewall IP 10.0.10.1 -> 00:00:5e:00:53:01)
+    for dev in collected_devices:
+        for arp in dev.arp_table:
+            target_hit = ip_to_device_iface.get(arp.ip)
+            if target_hit and arp.mac:
+                mac_lower = arp.mac.lower()
+                if mac_lower not in mac_to_device_iface:
+                    mac_to_device_iface[mac_lower] = target_hit
+
+    graph = nx.MultiGraph()
+    for dev in collected_devices:
+        graph.add_node(dev.id)
+
+    # Track physical edges before LAG collapsing
+    raw_edges: dict[tuple[str, str, str, str], dict] = {}
+    # Track which (device_id, norm_interface) ports already have LLDP adjacencies
+    lldp_ports: set[tuple[str, str]] = set()
+    warnings: list[str] = []
+
+    def _add_raw_edge(
+        a_id: str,
+        a_if: str,
+        b_id: str,
+        b_if: str,
+        discovery_source: str,
+        link_type: LinkType = LinkType.PHYSICAL,
+    ) -> None:
+        if a_id == b_id:
+            return
+        a_if_clean = a_if.strip().strip("\"'")
+        b_if_clean = b_if.strip().strip("\"'")
+
+        # Canonical endpoint ordering so A->B and B->A deduplicate cleanly
+        left = (a_id, _norm_if(a_if_clean))
+        right = (b_id, _norm_if(b_if_clean))
+        if left <= right:
+            key = (a_id, _norm_if(a_if_clean), b_id, _norm_if(b_if_clean))
+            src_id, src_if, dst_id, dst_if = a_id, a_if_clean, b_id, b_if_clean
+        else:
+            key = (b_id, _norm_if(b_if_clean), a_id, _norm_if(a_if_clean))
+            src_id, src_if, dst_id, dst_if = b_id, b_if_clean, a_id, a_if_clean
+
+        if key in raw_edges:
+            return
+
+        src_dev = devices_by_id.get(src_id)
+        dst_dev = devices_by_id.get(dst_id)
+        src_obj = _find_interface(src_dev, src_if) if src_dev else None
+        dst_obj = _find_interface(dst_dev, dst_if) if dst_dev else None
+
+        src_vlans = _iface_vlans(src_obj)
+        dst_vlans = _iface_vlans(dst_obj)
+        source_only: list[int] = []
+        target_only: list[int] = []
+        pruned: set[int] = set()
+
+        if src_vlans and dst_vlans:
+            common_vlans = sorted(src_vlans | dst_vlans)
+            src_only_raw = src_vlans - dst_vlans
+            dst_only_raw = dst_vlans - src_vlans
+            src_all = bool(src_obj and src_obj.trunk_allows_all)
+            dst_all = bool(dst_obj and dst_obj.trunk_allows_all)
+            src_defined = defined_vlans_by_dev.get(src_id, set())
+            dst_defined = defined_vlans_by_dev.get(dst_id, set())
+
+            for vid in sorted(src_only_raw):
+                # If source allows ALL VLANs and destination doesn't even define this VLAN,
+                # it's normal trunk pruning rather than an asymmetric config error.
+                if src_all and vid not in dst_defined:
+                    pruned.add(vid)
+                else:
+                    source_only.append(vid)
+
+            for vid in sorted(dst_only_raw):
+                if dst_all and vid not in src_defined:
+                    pruned.add(vid)
+                else:
+                    target_only.append(vid)
+
+            mismatch = sorted(set(source_only) | set(target_only))
+        else:
+            common_vlans = sorted(src_vlans | dst_vlans)
+            mismatch = []
+
+        speed = (src_obj.speed_mbps if src_obj else None) or (dst_obj.speed_mbps if dst_obj else None)
+        is_trunk = bool((src_obj and src_obj.is_trunk) or (dst_obj and dst_obj.is_trunk) or len(common_vlans) > 1)
+        is_up = (src_obj.is_up if src_obj else True) and (dst_obj.is_up if dst_obj else True)
+        src_lag = src_obj.lag_member_of if src_obj else None
+        dst_lag = dst_obj.lag_member_of if dst_obj else None
+
+        raw_edges[key] = {
+            "source_id": src_id,
+            "source_interface": src_obj.name if src_obj else src_if,
+            "target_id": dst_id,
+            "target_interface": dst_obj.name if dst_obj else dst_if,
+            "link_type": link_type,
+            "speed_mbps": speed,
+            "vlans": common_vlans,
+            "vlan_mismatch": mismatch,
+            "source_only_vlans": source_only,
+            "target_only_vlans": target_only,
+            "pruned_vlans": sorted(pruned),
+            "is_trunk": is_trunk,
+            "is_up": is_up,
+            "discovery_source": discovery_source,
+            "src_lag": src_lag,
+            "dst_lag": dst_lag,
+        }
+
+    # 1. Stitch LLDP neighbors (creating discovered_neighbor stubs for uninventoried devices)
+    for dev in collected_devices:
+        for nbr in dev.lldp_neighbors:
+            local_if_clean = nbr.local_interface.strip().strip("\"'")
+            lldp_ports.add((dev.id, _norm_if(local_if_clean)))
+            local_obj = _find_interface(dev, local_if_clean)
+            if local_obj and local_obj.lag_member_of:
+                lldp_ports.add((dev.id, _norm_if(local_obj.lag_member_of)))
+
+            remote_norm = _norm_host(nbr.remote_hostname)
+            remote_id = host_lookup.get(remote_norm)
+            if remote_id is None and nbr.remote_chassis_id:
+                hit = mac_to_device_iface.get(nbr.remote_chassis_id.lower())
+                if hit:
+                    remote_id = hit[0]
+
+            if remote_id is None:
+                stub_id = f"discovered-{remote_norm}"
+                if stub_id not in devices_by_id:
+                    stub = DeviceFactSheet(
+                        id=stub_id,
+                        hostname=nbr.remote_hostname,
+                        management_ip=nbr.remote_management_ip or "unknown",
+                        driver_used="lldp_stub",
+                        role=DeviceRole.UNKNOWN,
+                        status=DeviceStatus.DISCOVERED_NEIGHBOR,
+                        vendor="Discovered via LLDP",
+                        model="Not in site inventory",
+                        capabilities=[],
+                    )
+                    devices_by_id[stub_id] = stub
+                    host_lookup[remote_norm] = stub_id
+                    graph.add_node(stub_id)
+                remote_id = stub_id
+
+            _add_raw_edge(
+                dev.id,
+                local_if_clean,
+                remote_id,
+                nbr.remote_interface or "unknown",
+                discovery_source="lldp",
+            )
+
+    # 2. Transit-safe MAC-table link inference (only for non-LLDP direct neighbors like firewalls)
+    #    - Never infer on a local port that ALREADY has an LLDP neighbor
+    #    - Never infer from virtual SVI/Loopback interfaces
+    #    - If a single remote (device, interface) MAC is seen on multiple non-LLDP ports across the
+    #      fabric, pick the directly attached port (the one with the fewest total learned MACs)
+    connected_pairs = {(e["source_id"], e["target_id"]) for e in raw_edges.values()}
+    # (remote_id, remote_if) -> list of (total_macs_on_local_port, dev_id, local_if)
+    mac_candidates: dict[tuple[str, str], list[tuple[int, str, str]]] = defaultdict(list)
+
+    for dev in collected_devices:
+        port_mac_counts: dict[str, set[str]] = defaultdict(set)
+        port_remote_hits: dict[str, dict[str, str]] = defaultdict(dict)
+        for mac_entry in dev.mac_table:
+            if _is_virtual_interface(mac_entry.interface):
+                continue
+            port_mac_counts[mac_entry.interface].add(mac_entry.mac.lower())
+            if (dev.id, _norm_if(mac_entry.interface)) in lldp_ports:
+                continue
+            hit = mac_to_device_iface.get(mac_entry.mac.lower())
+            if not hit:
+                continue
+            remote_id, remote_if = hit
+            if remote_id == dev.id:
+                continue
+            port_remote_hits[mac_entry.interface][remote_id] = remote_if
+
+        for local_if, remotes in port_remote_hits.items():
+            # If multiple managed devices are seen on the same port, it's a transit uplink, not direct
+            if len(remotes) != 1:
+                continue
+            remote_id, remote_if = next(iter(remotes.items()))
+            mac_candidates[(remote_id, remote_if)].append(
+                (len(port_mac_counts[local_if]), dev.id, local_if)
+            )
+
+    for (remote_id, remote_if), candidates in mac_candidates.items():
+        # Directly attached port has the fewest total MACs learned behind it
+        candidates.sort(key=lambda item: item[0])
+        _, best_dev_id, best_local_if = candidates[0]
+        pair = (min(best_dev_id, remote_id), max(best_dev_id, remote_id))
+        if pair in connected_pairs:
+            continue
+        _add_raw_edge(
+            best_dev_id,
+            best_local_if,
+            remote_id,
+            remote_if,
+            discovery_source="mac_table",
+            link_type=LinkType.INFERRED_MAC,
+        )
+        connected_pairs.add(pair)
+
+    # 3. Collapse LAG members between the same pair of devices into clean LAG edges
+    lag_buckets: dict[tuple[str, str, str | None, str | None], list[dict]] = defaultdict(list)
+    final_links: list[TopologyLink] = []
+
+    for edge in raw_edges.values():
+        if edge["src_lag"] or edge["dst_lag"]:
+            pair_key = (edge["source_id"], edge["target_id"], edge["src_lag"], edge["dst_lag"])
+            lag_buckets[pair_key].append(edge)
+        else:
+            link_id = f"{edge['source_id']}:{edge['source_interface']}--{edge['target_id']}:{edge['target_interface']}"
+            final_links.append(
+                TopologyLink(
+                    id=link_id,
+                    source_id=edge["source_id"],
+                    source_interface=edge["source_interface"],
+                    target_id=edge["target_id"],
+                    target_interface=edge["target_interface"],
+                    link_type=edge["link_type"],
+                    speed_mbps=edge["speed_mbps"],
+                    member_links=1,
+                    vlans=edge["vlans"],
+                    vlan_mismatch=edge["vlan_mismatch"],
+                    source_only_vlans=edge["source_only_vlans"],
+                    target_only_vlans=edge["target_only_vlans"],
+                    pruned_vlans=edge["pruned_vlans"],
+                    is_trunk=edge["is_trunk"],
+                    is_up=edge["is_up"],
+                    discovery_source=edge["discovery_source"],
+                )
+            )
+
+    for (src_id, dst_id, src_lag, dst_lag), members in lag_buckets.items():
+        first = members[0]
+        total_speed = sum(m["speed_mbps"] or 0 for m in members) or None
+        all_vlans = sorted({v for m in members for v in m["vlans"]})
+        all_source_only = sorted({v for m in members for v in m["source_only_vlans"]})
+        all_target_only = sorted({v for m in members for v in m["target_only_vlans"]})
+        all_pruned = sorted({v for m in members for v in m["pruned_vlans"]})
+        all_mismatch = sorted(set(all_source_only) | set(all_target_only))
+        src_ports = ", ".join(m["source_interface"] for m in members)
+        dst_ports = ", ".join(m["target_interface"] for m in members)
+        src_label = f"{src_lag} ({src_ports})" if src_lag else src_ports
+        dst_label = f"{dst_lag} ({dst_ports})" if dst_lag else dst_ports
+        lag_id_part = src_lag or dst_lag or "lag"
+        final_links.append(
+            TopologyLink(
+                id=f"{src_id}:{lag_id_part}--{dst_id}:{dst_lag or dst_ports}",
+                source_id=src_id,
+                source_interface=src_label,
+                target_id=dst_id,
+                target_interface=dst_label,
+                link_type=LinkType.LAG,
+                speed_mbps=total_speed,
+                member_links=len(members),
+                vlans=all_vlans,
+                vlan_mismatch=all_mismatch,
+                source_only_vlans=all_source_only,
+                target_only_vlans=all_target_only,
+                pruned_vlans=all_pruned,
+                is_trunk=any(m["is_trunk"] for m in members),
+                is_up=any(m["is_up"] for m in members),
+                discovery_source=first["discovery_source"],
+            )
+        )
+
+    for link in final_links:
+        graph.add_edge(link.source_id, link.target_id, key=link.id)
+        if link.vlan_mismatch:
+            src_name = devices_by_id[link.source_id].hostname if link.source_id in devices_by_id else link.source_id
+            dst_name = devices_by_id[link.target_id].hostname if link.target_id in devices_by_id else link.target_id
+            parts: list[str] = []
+            if link.source_only_vlans:
+                parts.append(f"only on {src_name}: {link.source_only_vlans}")
+            if link.target_only_vlans:
+                parts.append(f"only on {dst_name}: {link.target_only_vlans}")
+            detail = "; ".join(parts) if parts else f"VLANs {link.vlan_mismatch}"
+            warnings.append(
+                f"VLAN mismatch on {src_name} ({link.source_interface}) <-> "
+                f"{dst_name} ({link.target_interface}) — {detail}"
+            )
+
+    # 3b. Assemble HA / MLAG groups (only emit groups with 2+ member devices)
+    ha_buckets: dict[str, list[DeviceFactSheet]] = defaultdict(list)
+    for dev in devices_by_id.values():
+        if dev.ha_group_id:
+            ha_buckets[dev.ha_group_id].append(dev)
+
+    ha_groups: list[HaGroupInfo] = []
+    for gid, members in sorted(ha_buckets.items()):
+        if len(members) < 2:
+            continue
+        members_sorted = sorted(members, key=lambda d: d.hostname.lower())
+        member_ids = [d.id for d in members_sorted]
+        member_set = set(member_ids)
+        protocol = "mlag" if gid.startswith("mlag:") else "ha"
+        display_name = gid.split(":", 1)[1] if ":" in gid else gid
+        states = [(d.ha_state or "active").lower() for d in members_sorted]
+        if all(s in ("active", "configured") for s in states):
+            group_state = "active" if any(s == "active" for s in states) else "configured"
+        elif any(s == "active" for s in states):
+            group_state = "degraded"
+        else:
+            group_state = states[0]
+
+        peer_link_ids = [
+            link.id
+            for link in final_links
+            if link.source_id in member_set and link.target_id in member_set
+        ]
+        ha_groups.append(
+            HaGroupInfo(
+                id=gid,
+                name=display_name,
+                protocol=protocol,
+                state=group_state,
+                device_ids=member_ids,
+                peer_link_ids=peer_link_ids,
+            )
+        )
+
+    # 4. Build site-wide VLAN summaries
+    vlan_names: dict[int, str] = {}
+    vlan_devices: dict[int, set[str]] = defaultdict(set)
+    vlan_links: dict[int, set[str]] = defaultdict(set)
+
+    for dev in devices_by_id.values():
+        for v in dev.vlans:
+            if v.name and v.vlan_id not in vlan_names:
+                vlan_names[v.vlan_id] = v.name
+            vlan_devices[v.vlan_id].add(dev.id)
+        for iface in dev.interfaces:
+            for vid in _iface_vlans(iface):
+                vlan_devices[vid].add(dev.id)
+
+    for link in final_links:
+        for vid in link.vlans:
+            vlan_links[vid].add(link.id)
+
+    # 5. Build L3 Subnet summaries & correlate with VLANs + ARP tables
+    subnet_devices: dict[str, set[str]] = defaultdict(set)
+    subnet_gateways: dict[str, set[str]] = defaultdict(set)
+    subnet_vlan: dict[str, int] = {}
+    vlan_subnets: dict[int, set[str]] = defaultdict(set)
+
+    all_arp_ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for dev in devices_by_id.values():
+        for arp in dev.arp_table:
+            try:
+                all_arp_ips.append(ipaddress.ip_address(arp.ip))
+            except ValueError:
+                pass
+        for iface in dev.interfaces:
+            for cidr in iface.ip_addresses:
+                try:
+                    iface_obj = ipaddress.ip_interface(cidr)
+                    net = iface_obj.network
+                except ValueError:
+                    continue
+                if net.is_loopback or net.is_link_local:
+                    continue
+                net_str = str(net)
+                subnet_devices[net_str].add(dev.id)
+                if dev.role in (DeviceRole.FIREWALL, DeviceRole.ROUTER):
+                    subnet_gateways[net_str].add(dev.id)
+                if iface.access_vlan is not None:
+                    subnet_vlan[net_str] = iface.access_vlan
+                    vlan_subnets[iface.access_vlan].add(net_str)
+
+    subnets: list[SubnetInfo] = []
+    for net_str in sorted(subnet_devices.keys()):
+        net = ipaddress.ip_network(net_str, strict=False)
+        arp_count = len({ip for ip in all_arp_ips if ip.version == net.version and ip in net})
+        vid = subnet_vlan.get(net_str)
+        subnets.append(
+            SubnetInfo(
+                cidr=net_str,
+                vlan_id=vid,
+                vlan_name=vlan_names.get(vid, "") if vid is not None else "",
+                gateway_device_ids=sorted(subnet_gateways.get(net_str, set())),
+                device_ids=sorted(subnet_devices[net_str]),
+                arp_host_count=arp_count,
+            )
+        )
+
+    vlan_summaries = [
+        VlanSummary(
+            vlan_id=vid,
+            name=vlan_names.get(vid, f"VLAN {vid}"),
+            device_ids=sorted(vlan_devices[vid]),
+            link_ids=sorted(vlan_links.get(vid, set())),
+            subnets=sorted(vlan_subnets.get(vid, set())),
+        )
+        for vid in sorted(vlan_devices.keys())
+    ]
+
+    return TopologySnapshot(
+        site_id=site.id,
+        site_name=site.name,
+        read_only=True,
+        collected_at=datetime.now(timezone.utc),
+        devices=list(devices_by_id.values()),
+        links=final_links,
+        ha_groups=ha_groups,
+        vlans=vlan_summaries,
+        subnets=subnets,
+        positions=saved_positions or {},
+        warnings=warnings,
+    )

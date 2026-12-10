@@ -1,0 +1,43 @@
+@import '@vue-flow/core/dist/style.css';
+@import '@vue-flow/core/dist/theme-default.css';
+@import '@vue-flow/controls/dist/style.css';
+@import '@vue-flow/minimap/dist/style.css';
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #0b1120;
+  color: #e2e8f0;
+}
+
+.vue-flow__controls {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  border: 1px solid #334155;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.vue-flow__controls-button {
+  background: #111827;
+  border-bottom: 1px solid #1e293b;
+  fill: #cbd5e1;
+}
+
+.vue-flow__controls-button:hover {
+  background: #1e293b;
+}
+
+.vue-flow__minimap {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 8px;
+}
