@@ -31,6 +31,114 @@ def _link_key(link: TopologyLink) -> tuple[str, str, str, str]:
     return (*a, *b) if a <= b else (*b, *a)
 
 
+def _diff_matched_device(
+    old: DeviceFactSheet,
+    cur: DeviceFactSheet,
+    name_of: dict[str, str],
+    events: list[DriftEvent],
+) -> None:
+    """Emit drift events comparing two matched snapshots of the same device or guest."""
+    did = cur.id
+    # Status transitions
+    if old.status != cur.status:
+        if cur.status == DeviceStatus.UNREACHABLE:
+            sev = "critical"
+            kind = "device_unreachable"
+        elif cur.status == DeviceStatus.STOPPED:
+            sev = "warning"
+            kind = "guest_stopped"
+        elif cur.status == DeviceStatus.ONLINE:
+            sev = "info"
+            kind = "device_recovered"
+        else:
+            sev = "warning"
+            kind = "device_status_changed"
+        events.append(
+            DriftEvent(
+                severity=sev,
+                category="device",
+                kind=kind,
+                entity_id=did,
+                title=f"{cur.hostname} status: {old.status.value} → {cur.status.value}",
+                detail=cur.error or f"Changed from {old.status.value} to {cur.status.value}",
+                before=old.status.value,
+                after=cur.status.value,
+            )
+        )
+
+    # VM / LXC migration between hypervisors
+    if old.parent_device_id and cur.parent_device_id and old.parent_device_id != cur.parent_device_id:
+        old_host = name_of.get(old.parent_device_id, old.parent_device_id)
+        cur_host = name_of.get(cur.parent_device_id, cur.parent_device_id)
+        events.append(
+            DriftEvent(
+                severity="info",
+                category="device",
+                kind="vm_migrated",
+                entity_id=did,
+                title=f"{cur.hostname} migrated: {old_host} → {cur_host}",
+                detail=f"Hosting hypervisor changed from {old_host} to {cur_host}",
+                before=old_host,
+                after=cur_host,
+            )
+        )
+
+    # OS / firmware version change
+    if old.os_version and cur.os_version and old.os_version != cur.os_version:
+        events.append(
+            DriftEvent(
+                severity="info",
+                category="device",
+                kind="os_version_changed",
+                entity_id=did,
+                title=f"{cur.hostname} OS version updated",
+                detail=f"{old.os_version} → {cur.os_version}",
+                before=old.os_version,
+                after=cur.os_version,
+            )
+        )
+
+    # HA / MLAG state change
+    if old.ha_state and cur.ha_state and old.ha_state.lower() != cur.ha_state.lower():
+        degraded = cur.ha_state.lower() not in ("active", "configured")
+        events.append(
+            DriftEvent(
+                severity="critical" if degraded else "info",
+                category="device",
+                kind="ha_state_changed",
+                entity_id=did,
+                title=f"{cur.hostname} HA state: {old.ha_state} → {cur.ha_state}",
+                detail=f"Group {cur.ha_group_id or old.ha_group_id or 'HA'} changed state",
+                before=old.ha_state,
+                after=cur.ha_state,
+            )
+        )
+
+
+def _match_migrated_guests_by_vmid(
+    prev_unmatched: list[DeviceFactSheet],
+    curr_unmatched: list[DeviceFactSheet],
+) -> list[tuple[DeviceFactSheet, DeviceFactSheet]]:
+    """Pair guests whose IDs changed (e.g. legacy node-scoped -> cluster-scoped) by unique (guest_type, vmid)."""
+    prev_buckets: dict[tuple[str, int], list[DeviceFactSheet]] = {}
+    curr_buckets: dict[tuple[str, int], list[DeviceFactSheet]] = {}
+    for dev in prev_unmatched:
+        if _is_guest(dev) and dev.vmid is not None:
+            key = (dev.guest_type or dev.role.value, dev.vmid)
+            prev_buckets.setdefault(key, []).append(dev)
+    for dev in curr_unmatched:
+        if _is_guest(dev) and dev.vmid is not None:
+            key = (dev.guest_type or dev.role.value, dev.vmid)
+            curr_buckets.setdefault(key, []).append(dev)
+
+    pairs: list[tuple[DeviceFactSheet, DeviceFactSheet]] = []
+    for key, p_list in prev_buckets.items():
+        c_list = curr_buckets.get(key)
+        if len(p_list) == 1 and c_list and len(c_list) == 1:
+            pairs.append((p_list[0], c_list[0]))
+    return pairs
+
+
 def diff_snapshots(
     previous: TopologySnapshot,
     current: TopologySnapshot,
@@ -49,112 +157,51 @@ def diff_snapshots(
     }
 
     # 1. Device & VM changes
+    matched_prev_ids: set[str] = set()
+    matched_curr_ids: set[str] = set()
     for did, cur in curr_devs.items():
-        if did not in prev_devs:
-            if cur.status == DeviceStatus.DISCOVERED_NEIGHBOR:
-                continue
-            events.append(
-                DriftEvent(
-                    severity="info",
-                    category="device",
-                    kind="device_added",
-                    entity_id=did,
-                    title=f"New {cur.role.value}: {cur.hostname}",
-                    detail=f"Appeared at {cur.management_ip} ({cur.status.value})",
-                    after=cur.status.value,
-                )
-            )
+        if did in prev_devs:
+            matched_prev_ids.add(did)
+            matched_curr_ids.add(did)
+            _diff_matched_device(prev_devs[did], cur, name_of, events)
+
+    # Match moved guests whose ID format changed across snapshots (e.g. legacy node-scoped IDs)
+    unmatched_prev = [d for did, d in prev_devs.items() if did not in matched_prev_ids]
+    unmatched_curr = [d for did, d in curr_devs.items() if did not in matched_curr_ids]
+    for old_guest, cur_guest in _match_migrated_guests_by_vmid(unmatched_prev, unmatched_curr):
+        matched_prev_ids.add(old_guest.id)
+        matched_curr_ids.add(cur_guest.id)
+        _diff_matched_device(old_guest, cur_guest, name_of, events)
+
+    for did, cur in curr_devs.items():
+        if did in matched_curr_ids or cur.status == DeviceStatus.DISCOVERED_NEIGHBOR:
             continue
-
-        old = prev_devs[did]
-        # Status transitions
-        if old.status != cur.status:
-            if cur.status == DeviceStatus.UNREACHABLE:
-                sev = "critical"
-                kind = "device_unreachable"
-            elif cur.status == DeviceStatus.STOPPED:
-                sev = "warning"
-                kind = "guest_stopped"
-            elif cur.status == DeviceStatus.ONLINE:
-                sev = "info"
-                kind = "device_recovered"
-            else:
-                sev = "warning"
-                kind = "device_status_changed"
-            events.append(
-                DriftEvent(
-                    severity=sev,
-                    category="device",
-                    kind=kind,
-                    entity_id=did,
-                    title=f"{cur.hostname} status: {old.status.value} → {cur.status.value}",
-                    detail=cur.error or f"Changed from {old.status.value} to {cur.status.value}",
-                    before=old.status.value,
-                    after=cur.status.value,
-                )
+        events.append(
+            DriftEvent(
+                severity="info",
+                category="device",
+                kind="device_added",
+                entity_id=did,
+                title=f"New {cur.role.value}: {cur.hostname}",
+                detail=f"Appeared at {cur.management_ip} ({cur.status.value})",
+                after=cur.status.value,
             )
-
-        # VM / LXC migration between hypervisors
-        if old.parent_device_id and cur.parent_device_id and old.parent_device_id != cur.parent_device_id:
-            old_host = name_of.get(old.parent_device_id, old.parent_device_id)
-            cur_host = name_of.get(cur.parent_device_id, cur.parent_device_id)
-            events.append(
-                DriftEvent(
-                    severity="info",
-                    category="device",
-                    kind="vm_migrated",
-                    entity_id=did,
-                    title=f"{cur.hostname} migrated: {old_host} → {cur_host}",
-                    detail=f"Hosting hypervisor changed from {old_host} to {cur_host}",
-                    before=old_host,
-                    after=cur_host,
-                )
-            )
-
-        # OS / firmware version change
-        if old.os_version and cur.os_version and old.os_version != cur.os_version:
-            events.append(
-                DriftEvent(
-                    severity="info",
-                    category="device",
-                    kind="os_version_changed",
-                    entity_id=did,
-                    title=f"{cur.hostname} OS version updated",
-                    detail=f"{old.os_version} → {cur.os_version}",
-                    before=old.os_version,
-                    after=cur.os_version,
-                )
-            )
-
-        # HA / MLAG state change
-        if old.ha_state and cur.ha_state and old.ha_state.lower() != cur.ha_state.lower():
-            degraded = cur.ha_state.lower() not in ("active", "configured")
-            events.append(
-                DriftEvent(
-                    severity="critical" if degraded else "info",
-                    category="device",
-                    kind="ha_state_changed",
-                    entity_id=did,
-                    title=f"{cur.hostname} HA state: {old.ha_state} → {cur.ha_state}",
-                    detail=f"Group {cur.ha_group_id or old.ha_group_id or 'HA'} changed state",
-                    before=old.ha_state,
-                    after=cur.ha_state,
-                )
-            )
+        )
 
     for did, old in prev_devs.items():
-        if did not in curr_devs and old.status != DeviceStatus.DISCOVERED_NEIGHBOR:
-            events.append(
-                DriftEvent(
-                    severity="info" if _is_guest(old) else "warning",
-                    category="device",
-                    kind="device_removed",
-                    entity_id=None,
-                    title=f"Removed {old.role.value}: {old.hostname}",
-                    detail=f"Previously present at {old.management_ip} ({old.status.value})",
-                    before=old.status.value,
-                )
+        if did in matched_prev_ids or old.status == DeviceStatus.DISCOVERED_NEIGHBOR:
+            continue
+        events.append(
+            DriftEvent(
+                severity="info" if _is_guest(old) else "warning",
+                category="device",
+                kind="device_removed",
+                entity_id=None,
+                title=f"Removed {old.role.value}: {old.hostname}",
+                detail=f"Previously present at {old.management_ip} ({old.status.value})",
+                before=old.status.value,
             )
+        )
 
     # 2. Physical / LAG / MAC Link changes (ignore ephemeral virtual & client edge links)
     prev_links = {

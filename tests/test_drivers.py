@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
+from networkgrapher.discovery.drift import diff_snapshots
+from networkgrapher.discovery.media import classify_media_type
 from networkgrapher.drivers import arista_ssh_driver as arista
 from networkgrapher.drivers import opnsense_driver as opnsense
 from networkgrapher.drivers import proxmox_driver as proxmox
@@ -14,8 +16,8 @@ from networkgrapher.drivers import ruckus_icx_driver as ruckus
 from networkgrapher.drivers import snmp_driver as snmp
 from networkgrapher.drivers import tplink_ssh_driver as tplink
 from networkgrapher.drivers import trendnet_ssh_driver as trendnet
-from networkgrapher.models.site import DeviceTarget
-from networkgrapher.models.topology import DeviceRole, DeviceStatus
+from networkgrapher.models.site import DeviceTarget, SiteConfig
+from networkgrapher.models.topology import DeviceFactSheet, DeviceRole, DeviceStatus, InterfaceInfo, TopologySnapshot
 
 
 # ---------------------------------------------------------------------------
@@ -458,12 +460,145 @@ async def test_proxmox_driver_discovers_cluster_and_warns_on_empty_permissions()
         sheets = await proxmox.ProxmoxDriver().discover(target)
 
     by_id = {d.id: d for d in sheets}
-    assert set(by_id.keys()) == {"pve1", "pve2", "pve1-qemu-101", "pve1-lxc-201"}
+    assert set(by_id.keys()) == {"pve1", "pve2", "pve-qemu-101", "pve-lxc-201"}
     assert by_id["pve1"].ha_group_id == "pve:lab-cluster"
     assert by_id["pve2"].status == DeviceStatus.UNREACHABLE
-    assert by_id["pve1-qemu-101"].management_ip == "10.0.120.5"
-    assert by_id["pve1-lxc-201"].status == DeviceStatus.STOPPED
+    assert by_id["pve-qemu-101"].parent_device_id == "pve1"
+    assert by_id["pve-qemu-101"].management_ip == "10.0.120.5"
+    assert by_id["pve-lxc-201"].parent_device_id == "pve1"
+    assert by_id["pve-lxc-201"].status == DeviceStatus.STOPPED
     # Guest VLAN 120 rolled up onto pve1's bridge and physical uplink
     pve1_ifaces = {i.name: i for i in by_id["pve1"].interfaces}
+    assert pve1_ifaces["vmbr0"].media_type == "vmbr"
     assert 120 in pve1_ifaces["vmbr0"].tagged_vlans
     assert 120 in pve1_ifaces["eno1"].tagged_vlans
+
+
+def test_arista_running_diffs_parser_ignores_volatile_headers():
+    header_only = "\n".join(
+        [
+            "--- flash:startup-config",
+            "+++ system:running-config",
+            "@@ -1,4 +1,3 @@",
+            "-! Command: show startup-config",
+            "-! Startup-config last modified at  Wed Dec  9 19:25:33 2026 by admin",
+            "+! Command: show running-config",
+            " ! device: sw-01 (EOS-4.22)",
+        ]
+    )
+    assert arista._parse_arista_running_diffs_has_changes(header_only) is False
+    assert arista._parse_arista_running_diffs_has_changes("") is False
+    assert arista._parse_arista_running_diffs_has_changes("% Invalid input") is None
+
+    real_change = "\n".join(
+        [
+            "--- flash:startup-config",
+            "+++ system:running-config",
+            "@@ -1,4 +1,5 @@",
+            "-! Startup-config last modified at  Wed Dec  9 19:25:33 2026 by admin",
+            " interface Ethernet16",
+            "-   switchport access vlan 20",
+        ]
+    )
+    assert arista._parse_arista_running_diffs_has_changes(real_change) is True
+
+
+def test_classify_media_type_covers_physical_and_logical_interfaces():
+    assert classify_media_type("100GBASE-CR4", interface_name="Ethernet49/1") == ("dac", "100GBASE-CR4")
+    assert classify_media_type("25GBASE-CR", interface_name="Ethernet1") == ("dac", "25GBASE-CR")
+    assert classify_media_type("100GBASE-LR4", interface_name="Ethernet50/1") == ("fiber", "100GBASE-LR4")
+    assert classify_media_type("10Gbase-SR", interface_name="ix0") == ("fiber", "10Gbase-SR")
+    assert classify_media_type("10/100/1000", interface_name="Ethernet2") == ("rj45", "10/100/1000")
+    assert classify_media_type("autoselect (1000baseT <full-duplex>)", interface_name="igb0") == (
+        "rj45",
+        "autoselect (1000baseT <full-duplex>)",
+    )
+    assert classify_media_type("SFP+", interface_name="Ethernet3") == ("sfp", "SFP+")
+    assert classify_media_type("Not Present", interface_name="Port-Channel10", is_lag=True) == (
+        "port_channel",
+        "Port-Channel",
+    )
+    assert classify_media_type("N/A", interface_name="vmbr0") == ("vmbr", "vmbr0")
+    assert classify_media_type("N/A", interface_name="Vlan10") == ("virtual", "Virtual")
+    assert classify_media_type(interface_name="wlan0", is_wireless=True) == ("wifi", "Wi-Fi")
+
+
+def test_proxmox_vm_migration_drift_handles_stable_and_legacy_guest_ids():
+    pve1 = DeviceFactSheet(
+        id="pve1",
+        hostname="pve1",
+        management_ip="10.0.10.21",
+        driver_used="proxmox:api_ro",
+        role=DeviceRole.HYPERVISOR,
+    )
+    pve2 = DeviceFactSheet(
+        id="pve2",
+        hostname="pve2",
+        management_ip="10.0.10.22",
+        driver_used="proxmox:api_ro",
+        role=DeviceRole.HYPERVISOR,
+    )
+    # Legacy node-scoped guest ID moving to cluster-scoped ID on pve2, plus already-cluster-scoped guest moving
+    prev_snap = TopologySnapshot(
+        site_id="lab",
+        site_name="Lab",
+        devices=[
+            pve1,
+            pve2,
+            DeviceFactSheet(
+                id="pve-pve1-qemu-101",
+                hostname="app-01",
+                management_ip="10.0.20.11",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.VM,
+                parent_device_id="pve1",
+                vmid=101,
+                guest_type="qemu",
+            ),
+            DeviceFactSheet(
+                id="pve-lxc-201",
+                hostname="dns-01",
+                management_ip="10.0.20.12",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.CONTAINER,
+                parent_device_id="pve1",
+                vmid=201,
+                guest_type="lxc",
+            ),
+        ],
+    )
+    curr_snap = TopologySnapshot(
+        site_id="lab",
+        site_name="Lab",
+        devices=[
+            pve1,
+            pve2,
+            DeviceFactSheet(
+                id="pve-qemu-101",
+                hostname="app-01",
+                management_ip="10.0.20.11",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.VM,
+                parent_device_id="pve2",
+                vmid=101,
+                guest_type="qemu",
+            ),
+            DeviceFactSheet(
+                id="pve-lxc-201",
+                hostname="dns-01",
+                management_ip="10.0.20.12",
+                driver_used="proxmox:api_ro",
+                role=DeviceRole.CONTAINER,
+                parent_device_id="pve2",
+                vmid=201,
+                guest_type="lxc",
+            ),
+        ],
+    )
+    report = diff_snapshots(prev_snap, curr_snap)
+    assert all(ev.kind == "vm_migrated" for ev in report.events)
+    assert len(report.events) == 2
+    assert {ev.title for ev in report.events} == {
+        "app-01 migrated: pve1 → pve2",
+        "dns-01 migrated: pve1 → pve2",
+    }

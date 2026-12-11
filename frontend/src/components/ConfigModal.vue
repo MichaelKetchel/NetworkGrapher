@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Download, FileCode2, GitCompare, RefreshCw, X } from 'lucide-vue-next'
 import { useTopologyStore } from '../stores/topology'
 
 const store = useTopologyStore()
-const onlyChangedRows = ref(false)
+const onlyChangedRows = ref(true)
 const diffMode = ref<'split' | 'unified'>('split')
+
+watch(
+  () => store.activeConfigDiff,
+  (val) => {
+    if (val) onlyChangedRows.value = true
+  }
+)
 
 const isOpen = computed(() => Boolean(store.activeConfigViewer || store.activeConfigDiff))
 

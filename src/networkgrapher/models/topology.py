@@ -46,6 +46,8 @@ class InterfaceInfo(BaseModel):
     is_up: bool = False
     is_enabled: bool = True
     speed_mbps: int | None = None
+    media_type: str | None = None
+    media_detail: str | None = None
     mac_address: str | None = None
     ip_addresses: list[str] = Field(default_factory=list)  # CIDR notation, e.g. 10.0.10.2/24
     access_vlan: int | None = None
@@ -208,6 +210,8 @@ class TopologyLink(BaseModel):
     target_interface: str
     link_type: LinkType = LinkType.PHYSICAL
     speed_mbps: int | None = None
+    media_type: str | None = None
+    media_detail: str | None = None
     member_links: int = 1
     vlans: list[int] = Field(default_factory=list)
     vlan_mismatch: list[int] = Field(default_factory=list)

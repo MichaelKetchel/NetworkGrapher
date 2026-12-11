@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from networkgrapher.config import settings
+from networkgrapher.discovery.media import classify_media_type
 from networkgrapher.models.site import DeviceTarget
 from networkgrapher.models.topology import (
     DeviceFactSheet,
@@ -300,11 +301,26 @@ def _parse_node_network(
             except (ValueError, TypeError):
                 pass
 
+        media_type: str | None = None
+        media_detail: str | None = None
+        if itype in ("bridge", "OVSBridge"):
+            media_type, media_detail = "vmbr", name
+        elif itype in ("bond", "OVSBond"):
+            mode = item.get("bond_mode")
+            media_type = "port_channel"
+            media_detail = f"Bond ({mode})" if mode else "Bond"
+        elif itype in ("vlan", "OVSIntPort"):
+            media_type, media_detail = "virtual", "VLAN"
+        else:
+            media_type, media_detail = classify_media_type(interface_name=name)
+
         interfaces_by_name[name] = InterfaceInfo(
             name=name,
             description=description,
             is_up=active,
             is_enabled=active or autostart,
+            media_type=media_type,
+            media_detail=media_detail,
             ip_addresses=cidrs,
             access_vlan=access_vlan,
             tagged_vlans=tagged_vlans,
@@ -389,6 +405,7 @@ def _build_guest_factsheet(
     config: dict[str, Any],
     parent_node_id: str,
     agent_ips_by_mac: dict[str, list[str]],
+    guest_id_prefix: str | None = None,
 ) -> tuple[DeviceFactSheet, dict[str, set[int]]]:
     """Normalize a QEMU VM or LXC container into a DeviceFactSheet + bridge VLAN usage map."""
     name = str(summary.get("name") or config.get("hostname") or config.get("name") or f"{guest_type}-{vmid}").strip()
@@ -495,12 +512,15 @@ def _build_guest_factsheet(
         elif is_trunk:
             desc_bits.append("trunk")
 
+        is_vmbr = bool(bridge and bridge.lower().startswith(("vmbr", "ovs")))
         interfaces.append(
             InterfaceInfo(
                 name=if_name,
                 description=" · ".join(desc_bits),
                 is_up=is_running and not link_down,
                 is_enabled=not link_down,
+                media_type="vmbr" if is_vmbr else "virtual",
+                media_detail=bridge if is_vmbr else (bridge or "Virtual NIC"),
                 mac_address=mac,
                 ip_addresses=cidrs,
                 access_vlan=access_vlan,
@@ -528,7 +548,7 @@ def _build_guest_factsheet(
     )
 
     guest_sheet = DeviceFactSheet(
-        id=f"{parent_node_id}-{guest_type}-{vmid}",
+        id=f"{guest_id_prefix or parent_node_id}-{guest_type}-{vmid}",
         hostname=name,
         management_ip=mgmt_ip,
         driver_used="proxmox:api_ro",
@@ -747,6 +767,7 @@ class ProxmoxDriver:
                             config=cfg,
                             parent_node_id=node_id,
                             agent_ips_by_mac=agent_ips,
+                            guest_id_prefix=target.id,
                         )
                         guest_sheets.append(sheet)
                         for br, vids in br_vlans.items():

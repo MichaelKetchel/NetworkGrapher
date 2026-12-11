@@ -13,7 +13,9 @@ from typing import Any
 
 from netmiko import ConnectHandler
 
+from networkgrapher.backup.collector import _VOLATILE_CONFIG_LINE_RE
 from networkgrapher.config import settings
+from networkgrapher.discovery.media import classify_media_type
 from networkgrapher.models.site import DeviceTarget
 from networkgrapher.models.topology import (
     ArpEntry,
@@ -88,6 +90,23 @@ def _run_json_show(
         return {}
 
 
+def _parse_arista_running_diffs_has_changes(diff_out: str) -> bool | None:
+    """Return True if `show running-config diffs` has non-volatile changes, False if clean, None on CLI error."""
+    low_diff = diff_out.lower()
+    if "% " in low_diff or "invalid" in low_diff or "unavailable" in low_diff:
+        return None
+    for raw_line in diff_out.splitlines():
+        if not raw_line.startswith(("+", "-")) or raw_line.startswith(("+++", "---")):
+            continue
+        content = raw_line[1:].strip()
+        if not content or content == "!":
+            continue
+        if _VOLATILE_CONFIG_LINE_RE.match(content):
+            continue
+        return True
+    return False
+
+
 def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
     warnings: list[str] = []
     port = int(target.optional_args.get("port", 22))
@@ -108,6 +127,7 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         version_data = _run_json_show(conn, "show version | json", warnings)
         hostname_data = _run_json_show(conn, "show hostname | json", warnings)
         ifaces_data = _run_json_show(conn, "show interfaces | json", warnings, read_timeout=35)
+        status_data = _run_json_show(conn, "show interfaces status | json", warnings, read_timeout=20)
         switchport_data = _run_json_show(conn, "show interfaces switchport | json", warnings, read_timeout=30)
         pc_data = _run_json_show(conn, "show port-channel summary | json", warnings)
         vlan_data = _run_json_show(conn, "show vlan | json", warnings)
@@ -121,13 +141,7 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
         has_unsaved_config: bool | None = None
         try:
             diff_out = conn.send_command("show running-config diffs", read_timeout=15)
-            low_diff = diff_out.lower()
-            if "% " not in low_diff and "invalid" not in low_diff and "unavailable" not in low_diff:
-                meaningful = [
-                    l for l in diff_out.splitlines()
-                    if l.strip() and not l.strip().startswith(("---", "+++", "!"))
-                ]
-                has_unsaved_config = len(meaningful) > 0
+            has_unsaved_config = _parse_arista_running_diffs_has_changes(diff_out)
         except Exception:  # noqa: BLE001
             has_unsaved_config = None
     finally:
@@ -165,6 +179,7 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
 
     # 3. Switchport mode & VLAN tags
     switchports: dict[str, dict[str, Any]] = switchport_data.get("switchports") or {}
+    if_statuses: dict[str, dict[str, Any]] = status_data.get("interfaceStatuses") or {}
 
     # 4. Interfaces
     interfaces: list[InterfaceInfo] = []
@@ -176,6 +191,13 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
 
         bw = idata.get("bandwidth")
         speed_mbps = int(bw // 1_000_000) if isinstance(bw, (int, float)) and bw >= 1_000_000 else None
+        raw_media_type = str((if_statuses.get(if_name) or {}).get("interfaceType") or "").strip()
+        media_type, media_detail = classify_media_type(
+            raw_media_type,
+            interface_name=if_name,
+            hardware_type=str(idata.get("hardware") or ""),
+            is_lag=if_name.startswith("Port-Channel"),
+        )
 
         mac = _normalize_mac(idata.get("physicalAddress") or idata.get("burnedInAddress"))
 
@@ -236,6 +258,8 @@ def _collect_arista_ssh_sync(target: DeviceTarget) -> DeviceFactSheet:
                 is_up=is_up,
                 is_enabled=is_enabled,
                 speed_mbps=speed_mbps,
+                media_type=media_type,
+                media_detail=media_detail,
                 mac_address=mac,
                 ip_addresses=cidrs,
                 access_vlan=access_vlan,

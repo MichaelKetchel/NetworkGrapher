@@ -492,3 +492,96 @@ def test_ha_mlag_pve_cluster_grouping_and_subnet_correlation():
     assert sub.vlan_id == 10
     assert sub.gateway_device_ids == ["lone-fw"]
     assert sub.arp_host_count == 2
+
+
+def test_stitcher_propagates_media_types_to_physical_lag_virtual_and_client_links():
+    sw1 = DeviceFactSheet(
+        id="sw1",
+        hostname="sw1",
+        management_ip="10.0.10.2",
+        driver_used="arista_ssh:json",
+        role=DeviceRole.CORE_SWITCH,
+        interfaces=[
+            InterfaceInfo(
+                name="Ethernet1",
+                is_up=True,
+                speed_mbps=25000,
+                media_type="dac",
+                media_detail="25GBASE-CR",
+                lag_member_of="Port-Channel1",
+            ),
+            InterfaceInfo(
+                name="Ethernet2",
+                is_up=True,
+                speed_mbps=25000,
+                media_type="dac",
+                media_detail="25GBASE-CR",
+                lag_member_of="Port-Channel1",
+            ),
+            InterfaceInfo(
+                name="Ethernet3",
+                is_up=True,
+                speed_mbps=10000,
+                media_type="fiber",
+                media_detail="10GBASE-SR",
+            ),
+            InterfaceInfo(
+                name="Ethernet4",
+                is_up=True,
+                speed_mbps=1000,
+                media_type="rj45",
+                media_detail="10/100/1000",
+                access_vlan=20,
+            ),
+        ],
+        lldp_neighbors=[
+            LldpNeighbor(local_interface="Ethernet1", remote_hostname="sw2", remote_interface="Ethernet1"),
+            LldpNeighbor(local_interface="Ethernet2", remote_hostname="sw2", remote_interface="Ethernet2"),
+            LldpNeighbor(local_interface="Ethernet3", remote_hostname="pve1", remote_interface="eno1"),
+        ],
+        mac_table=[MacEntry(mac="00:00:5e:00:53:88", interface="Ethernet4", vlan_id=20)],
+    )
+    sw2 = DeviceFactSheet(
+        id="sw2",
+        hostname="sw2",
+        management_ip="10.0.10.3",
+        driver_used="arista_ssh:json",
+        role=DeviceRole.ACCESS_SWITCH,
+        interfaces=[
+            InterfaceInfo(name="Ethernet1", is_up=True, speed_mbps=25000, lag_member_of="Port-Channel1"),
+            InterfaceInfo(name="Ethernet2", is_up=True, speed_mbps=25000, lag_member_of="Port-Channel1"),
+        ],
+    )
+    pve1 = DeviceFactSheet(
+        id="pve1",
+        hostname="pve1",
+        management_ip="10.0.10.21",
+        driver_used="proxmox:api_ro",
+        role=DeviceRole.HYPERVISOR,
+        interfaces=[
+            InterfaceInfo(name="eno1", is_up=True, speed_mbps=10000),
+            InterfaceInfo(name="vmbr0", is_up=True, media_type="vmbr", media_detail="vmbr0", is_trunk=True),
+        ],
+    )
+    vm1 = DeviceFactSheet(
+        id="pve-qemu-101",
+        hostname="app-01",
+        management_ip="10.0.20.11",
+        driver_used="proxmox:api_ro",
+        role=DeviceRole.VM,
+        parent_device_id="pve1",
+        interfaces=[
+            InterfaceInfo(name="net0", is_up=True, parent_bridge="vmbr0", access_vlan=20, media_type="vmbr", media_detail="vmbr0")
+        ],
+    )
+
+    snap = build_topology_snapshot(_site(), [sw1, sw2, pve1, vm1])
+    by_type = {l.link_type: l for l in snap.links}
+    assert by_type[LinkType.LAG].media_type == "dac"
+    assert "25GBASE-CR" in (by_type[LinkType.LAG].media_detail or "")
+    assert by_type[LinkType.PHYSICAL].media_type == "fiber"
+    assert by_type[LinkType.PHYSICAL].media_detail == "10GBASE-SR"
+    assert by_type[LinkType.VIRTUAL].media_type == "vmbr"
+    assert by_type[LinkType.VIRTUAL].media_detail == "vmbr0"
+    assert by_type[LinkType.CLIENT].media_type == "rj45"
+    assert by_type[LinkType.CLIENT].media_detail == "10/100/1000"

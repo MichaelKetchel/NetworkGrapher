@@ -37,16 +37,23 @@ class RawConfigCapture:
     error: str | None = None
 
 
-_VOLATILE_CONFIG_LINE_RE = re.compile(
-    r"^(?:"
+_VOLATILE_DIFF_HEADER_PATTERNS = (
     r"current configuration\s*:.*|"
     r"startup configuration\s*:.*|"
     r"building configuration.*|"
     r"startup-config data location.*|"
     r"[^\r\n#]+#\s*show\s+(?:running-config|startup-config|configuration|current\s+running-config)\s*$|"
-    r"!\s*(?:time|command|last configuration change|nvram config last updated|no configuration change|(?:startup|running)-config\s+last\s+modified).*|"
-    r"end"
-    r")$",
+    r"clock set\s+\d{1,2}:\d{2}:\d{2}\b.*|"
+    r"!\s*(?:time|command|last configuration change|nvram config last updated|no configuration change|(?:startup|running)-config\s+last\s+modified).*"
+)
+
+_VOLATILE_DIFF_HEADER_RE = re.compile(
+    rf"^(?:{_VOLATILE_DIFF_HEADER_PATTERNS})$",
+    re.IGNORECASE,
+)
+
+_VOLATILE_CONFIG_LINE_RE = re.compile(
+    rf"^(?:{_VOLATILE_DIFF_HEADER_PATTERNS}|end)$",
     re.IGNORECASE,
 )
 
@@ -54,7 +61,9 @@ _VOLATILE_CONFIG_LINE_RE = re.compile(
 _VOLATILE_SAVED_LINE_RE = re.compile(
     r"^(?:"
     r"clock set\s+\d{1,2}:\d{2}:\d{2}\b.*|"
-    r"!\s*(?:time|last configuration change|nvram config last updated)\s*:.*"
+    r"!\s*command\s*:.*|"
+    r"!\s*(?:startup|running)-config\s+last\s+modified\b.*|"
+    r"!\s*(?:time|last configuration change|nvram config last updated)(?:\s*:|\s+at\b).*"
     r")$",
     re.IGNORECASE,
 )
@@ -96,6 +105,19 @@ def _clean_cli_config(raw: str) -> str:
     ]
     text = "\n".join(lines).strip("\n")
     return f"{text}\n" if text else ""
+
+
+def strip_volatile_diff_headers(config_text: str) -> str:
+    """Strip volatile header/timestamp lines while keeping blank/`!` lines and `end` for diffs."""
+    normalized = config_text.replace("\r\n", "\n").replace("\r", "\n")
+    kept = [
+        line
+        for line in normalized.splitlines()
+        if not _VOLATILE_DIFF_HEADER_RE.match(line.strip())
+    ]
+    if not kept:
+        return ""
+    return "\n".join(kept) + ("\n" if normalized.endswith("\n") else "")
 
 
 def normalize_for_unsaved_compare(config_text: str) -> str:

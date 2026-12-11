@@ -88,6 +88,19 @@ const speedLabel = computed(() => {
   return speedText || link.source_interface
 })
 
+const SHORT_MEDIA_LABELS: Record<string, string> = {
+  dac: 'DAC',
+  fiber: 'Fiber',
+  rj45: 'RJ45',
+  sfp: 'SFP',
+  wifi: 'Wi-Fi',
+}
+
+const mediaTag = computed(() => {
+  const mt = props.data?.link.media_type
+  return mt ? (SHORT_MEDIA_LABELS[mt] ?? null) : null
+})
+
 const hasMismatch = computed(() => (props.data?.link.vlan_mismatch.length ?? 0) > 0)
 
 const speedColor = computed(() => {
@@ -189,6 +202,13 @@ function shortPort(name: string): string {
     >
       <span class="speed-dot" :style="{ background: speedColor }" />
       <span>{{ speedLabel }}</span>
+      <span
+        v-if="mediaTag"
+        class="media-hint"
+        :title="data?.link.media_detail || mediaTag"
+      >
+        · {{ mediaTag }}
+      </span>
       <span v-if="showPortDetail && data?.sourcePortLabel" class="port-hint">
         {{ shortPort(data.sourcePortLabel) }} ↔ {{ shortPort(data.targetPortLabel) }}
       </span>
@@ -227,6 +247,11 @@ function shortPort(name: string): string {
   color: #93c5fd;
   border-left: 1px solid #334155;
   padding-left: 5px;
+}
+
+.media-hint {
+  color: #7dd3fc;
+  font-weight: 600;
 }
 
 .edge-badge.is-dimmed {

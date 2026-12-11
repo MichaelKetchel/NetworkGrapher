@@ -12,6 +12,7 @@ import paramiko
 
 from networkgrapher.config import settings
 from networkgrapher.discovery.enrichment import is_unicast_client_mac, normalize_mac
+from networkgrapher.discovery.media import classify_media_type
 from networkgrapher.models.site import DeviceTarget
 from networkgrapher.models.topology import (
     DeviceFactSheet,
@@ -383,6 +384,22 @@ def parse_openwrt_collector_payload(target: DeviceTarget, payload: dict[str, Any
         speed_raw = item.get("speed_mbps")
         speed_mbps = int(speed_raw) if isinstance(speed_raw, (int, float)) and speed_raw > 0 else None
 
+        if vap is not None:
+            media_type, media_detail = "wifi", desc or "Wi-Fi"
+        elif iname.startswith("br-"):
+            if "." in iname:
+                media_type, media_detail = "virtual", "Bridge VLAN"
+            else:
+                media_type, media_detail = "vmbr", iname
+        elif iname.startswith(("eth", "lan", "wan")) and "." not in iname:
+            media_type = "rj45"
+            media_detail = f"{speed_mbps / 1000:g}GBASE-T" if speed_mbps else "RJ45"
+        else:
+            media_type, media_detail = classify_media_type(
+                interface_name=iname,
+                is_wireless=False,
+            )
+
         def _cnt(key: str) -> int | None:
             v = item.get(key)
             return int(v) if isinstance(v, (int, float)) and v >= 0 else None
@@ -394,6 +411,8 @@ def parse_openwrt_collector_payload(target: DeviceTarget, payload: dict[str, Any
                 is_up=bool(item.get("is_up", False)),
                 is_enabled=True,
                 speed_mbps=speed_mbps,
+                media_type=media_type,
+                media_detail=media_detail,
                 mac_address=normalize_mac(item.get("mac_address")),
                 ip_addresses=cidrs,
                 access_vlan=access_vlan,

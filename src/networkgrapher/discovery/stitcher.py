@@ -14,6 +14,7 @@ from networkgrapher.discovery.enrichment import (
     lookup_oui_vendor,
     normalize_mac,
 )
+from networkgrapher.discovery.media import resolve_link_media
 from networkgrapher.models.site import SiteConfig
 from networkgrapher.models.topology import (
     DeviceFactSheet,
@@ -371,6 +372,8 @@ def build_topology_snapshot(
             "discovery_source": discovery_source,
             "src_lag": src_lag,
             "dst_lag": dst_lag,
+            "src_obj": src_obj,
+            "dst_obj": dst_obj,
         }
 
     # 1. Stitch LLDP neighbors (creating discovered_neighbor stubs for uninventoried devices)
@@ -526,6 +529,13 @@ def build_topology_snapshot(
             pair_key = (edge["source_id"], edge["target_id"], edge["src_lag"], edge["dst_lag"])
             lag_buckets[pair_key].append(edge)
         else:
+            media_type, media_detail = resolve_link_media(
+                link_type=edge["link_type"],
+                src_iface=edge.get("src_obj"),
+                dst_iface=edge.get("dst_obj"),
+                source_interface_name=edge["source_interface"],
+                target_interface_name=edge["target_interface"],
+            )
             link_id = f"{edge['source_id']}:{edge['source_interface']}--{edge['target_id']}:{edge['target_interface']}"
             final_links.append(
                 TopologyLink(
@@ -536,6 +546,8 @@ def build_topology_snapshot(
                     target_interface=edge["target_interface"],
                     link_type=edge["link_type"],
                     speed_mbps=edge["speed_mbps"],
+                    media_type=media_type,
+                    media_detail=media_detail,
                     member_links=1,
                     vlans=edge["vlans"],
                     vlan_mismatch=edge["vlan_mismatch"],
@@ -561,6 +573,13 @@ def build_topology_snapshot(
         src_label = f"{src_lag} ({src_ports})" if src_lag else src_ports
         dst_label = f"{dst_lag} ({dst_ports})" if dst_lag else dst_ports
         lag_id_part = src_lag or dst_lag or "lag"
+        media_type, media_detail = resolve_link_media(
+            link_type=LinkType.LAG,
+            src_member_ifaces=[m["src_obj"] for m in members if m.get("src_obj")],
+            dst_member_ifaces=[m["dst_obj"] for m in members if m.get("dst_obj")],
+            source_interface_name=src_label,
+            target_interface_name=dst_label,
+        )
         final_links.append(
             TopologyLink(
                 id=f"{src_id}:{lag_id_part}--{dst_id}:{dst_lag or dst_ports}",
@@ -570,6 +589,8 @@ def build_topology_snapshot(
                 target_interface=dst_label,
                 link_type=LinkType.LAG,
                 speed_mbps=total_speed,
+                media_type=media_type,
+                media_detail=media_detail,
                 member_links=len(members),
                 vlans=all_vlans,
                 vlan_mismatch=all_mismatch,
@@ -893,6 +914,17 @@ def build_topology_snapshot(
             caps.append("ptr")
 
         sorted_vlans = sorted(observed_vlans)
+        wireless_detail = (
+            " · ".join([b for b in (wc.wifi_standard, wc.band) if b]) or "Wi-Fi"
+            if wc is not None
+            else None
+        )
+        client_media_type, client_media_detail = resolve_link_media(
+            link_type=LinkType.CLIENT,
+            src_iface=parent_if,
+            source_interface_name=parent_port_name,
+            wireless_detail=wireless_detail,
+        )
         client_id = f"client-{norm_m.replace(':', '')}"
         client_iface = InterfaceInfo(
             name="nic0",
@@ -903,6 +935,8 @@ def build_topology_snapshot(
             ),
             is_up=True,
             speed_mbps=link_speed,
+            media_type=client_media_type,
+            media_detail=client_media_detail,
             mac_address=norm_m,
             ip_addresses=ips,
             access_vlan=sorted_vlans[0] if len(sorted_vlans) == 1 else None,
@@ -935,6 +969,8 @@ def build_topology_snapshot(
             target_interface="nic0",
             link_type=LinkType.CLIENT,
             speed_mbps=link_speed,
+            media_type=client_media_type,
+            media_detail=client_media_detail,
             member_links=1,
             vlans=sorted_vlans,
             is_trunk=len(sorted_vlans) > 1,

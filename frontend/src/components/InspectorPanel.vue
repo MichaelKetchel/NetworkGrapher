@@ -194,6 +194,22 @@ function formatSpeed(mbps: number | null): string {
   return mbps >= 1000 ? `${mbps / 1000}G` : `${mbps}M`
 }
 
+const MEDIA_LABELS: Record<string, string> = {
+  dac: 'DAC',
+  fiber: 'Fiber',
+  rj45: 'RJ45',
+  sfp: 'SFP',
+  port_channel: 'Port-Channel',
+  vmbr: 'vmbr',
+  wifi: 'Wi-Fi',
+  virtual: 'Virtual',
+}
+
+function formatMediaLabel(mediaType: string | null | undefined, mediaDetail?: string | null): string {
+  if (!mediaType) return mediaDetail || '—'
+  return MEDIA_LABELS[mediaType] || mediaType
+}
+
 function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined) return ''
   if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(1)} TB`
@@ -701,6 +717,13 @@ function openUnsavedDiffForDevice(deviceId: string, warningText: string) {
                   </td>
                   <td class="mono">
                     {{ formatSpeed(iface.speed_mbps) }}
+                    <div
+                      v-if="iface.media_type"
+                      class="media-tag"
+                      :title="iface.media_detail || formatMediaLabel(iface.media_type)"
+                    >
+                      {{ formatMediaLabel(iface.media_type) }}
+                    </div>
                     <div v-if="iface.poe_watts" class="poe-tag">
                       <Zap :size="10" /> {{ iface.poe_watts }}W
                     </div>
@@ -814,6 +837,15 @@ function openUnsavedDiffForDevice(deviceId: string, warningText: string) {
         <div><span>Source Port</span><strong class="mono">{{ store.selectedLink.source_interface }}</strong></div>
         <div><span>Target Port</span><strong class="mono">{{ store.selectedLink.target_interface }}</strong></div>
         <div><span>Speed</span><strong class="mono">{{ formatSpeed(store.selectedLink.speed_mbps) }}</strong></div>
+        <div v-if="store.selectedLink.media_type">
+          <span>Connection</span>
+          <strong class="mono">
+            {{ formatMediaLabel(store.selectedLink.media_type, store.selectedLink.media_detail) }}
+            <template v-if="store.selectedLink.media_detail && store.selectedLink.media_detail !== formatMediaLabel(store.selectedLink.media_type)">
+              · {{ store.selectedLink.media_detail }}
+            </template>
+          </strong>
+        </div>
         <div><span>Discovery</span><strong class="mono">{{ store.selectedLink.discovery_source }}</strong></div>
         <div><span>Members</span><strong>{{ store.selectedLink.member_links }}</strong></div>
         <div><span>Mode</span><strong>{{ store.selectedLink.is_trunk ? 'Trunk' : 'Access / Routed' }}</strong></div>
@@ -1160,6 +1192,19 @@ tr:last-child td {
   color: #fcd34d;
   font-size: 10px;
   margin-top: 2px;
+}
+
+.media-tag {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #bae6fd;
+  font-size: 9px;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
 }
 
 .list-stack {

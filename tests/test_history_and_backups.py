@@ -12,6 +12,7 @@ from networkgrapher.backup.collector import (
     compare_running_vs_startup,
     normalize_for_unsaved_compare,
     run_site_config_backups,
+    strip_volatile_diff_headers,
 )
 from networkgrapher.backup.differ import compute_config_diff
 from networkgrapher.discovery.drift import diff_snapshots
@@ -536,3 +537,142 @@ async def test_device_unsaved_diff_endpoint_uses_cached_backup_and_fetches_on_de
     diff3 = await api_module.diff_device_unsaved("lab", "sw-1", refresh=True)
     assert fetch_calls == 2
     assert diff3.added_lines == 1
+
+
+def test_volatile_diff_headers_and_saved_cli_cleanup():
+    startup_raw = (
+        "! Command: show startup-config\n"
+        "! Startup-config last modified at  Wed Dec  9 19:25:33 2026 by admin\n"
+        "! device: sw-edge-01 (DCS-7050SX3, EOS-4.29.0F)\n"
+        "!\n"
+        "hostname sw-edge-01\n"
+        "!\n"
+        "interface Ethernet1\n"
+        "   switchport access vlan 20\n"
+        "!\n"
+        "end\n"
+    )
+    running_raw = (
+        "! Command: show running-config\n"
+        "! Running-config last modified at  Wed Dec  9 19:26:00 2026 by admin\n"
+        "! Last configuration change at 19:25:30 UTC Wed Dec 9 2026 by admin\n"
+        "! NVRAM config last updated at 19:25:33 UTC Wed Dec 9 2026 by admin\n"
+        "! device: sw-edge-01 (DCS-7050SX3, EOS-4.29.0F)\n"
+        "!\n"
+        "hostname sw-edge-01\n"
+        "!\n"
+        "interface Ethernet1\n"
+        "   switchport access vlan 20\n"
+        "!\n"
+        "end\n"
+    )
+
+    stripped_startup = strip_volatile_diff_headers(startup_raw)
+    stripped_running = strip_volatile_diff_headers(running_raw)
+    assert stripped_startup == stripped_running
+    assert "! Command:" not in stripped_startup
+    assert "Startup-config last modified" not in stripped_startup
+    assert "Running-config last modified" not in stripped_running
+    assert "Last configuration change" not in stripped_running
+    assert "NVRAM config last updated" not in stripped_running
+    assert stripped_startup.startswith("! device: sw-edge-01")
+    assert "\n!\n" in stripped_startup
+    assert stripped_startup.endswith("!\nend\n")
+
+    # _clean_cli_config strips these volatile lines before persisting new backups too
+    cleaned_startup = _clean_cli_config(startup_raw)
+    cleaned_running = _clean_cli_config(running_raw)
+    assert cleaned_startup == cleaned_running
+    assert "! Command:" not in cleaned_startup
+    assert "Startup-config last modified" not in cleaned_startup
+    assert "Last configuration change" not in cleaned_running
+    assert cleaned_startup.endswith("!\nend\n")
+
+    # Legacy switch banner/prompt/clock headers are also stripped by strip_volatile_diff_headers
+    legacy_raw = (
+        "sw-edge-01# show running-config\r\n"
+        "Current configuration:\r\n"
+        "clock set 02:09:31 10 december 2026\r\n"
+        "!\r\n"
+        "vlan 10\r\n"
+        "end\r\n"
+    )
+    assert strip_volatile_diff_headers(legacy_raw) == "!\nvlan 10\nend\n"
+
+
+def test_unsaved_diff_report_strips_volatile_headers_and_isolates_real_changes():
+    import hashlib
+    from networkgrapher.api.app import _build_unsaved_diff_report
+    from networkgrapher.models.history import ConfigBackupDetail
+
+    startup_stored = (
+        "! Command: show startup-config\n"
+        "! Startup-config last modified at  Wed Dec  9 19:25:33 2026 by admin\n"
+        "! device: sw-edge-01 (DCS-7050SX3, EOS-4.29.0F)\n"
+        "!\n"
+        "hostname sw-edge-01\n"
+        "!\n"
+        "interface Ethernet1\n"
+        "   switchport access vlan 20\n"
+        "!\n"
+        "end\n"
+    )
+    running_same_stored = (
+        "! Command: show running-config\n"
+        "! device: sw-edge-01 (DCS-7050SX3, EOS-4.29.0F)\n"
+        "!\n"
+        "hostname sw-edge-01\n"
+        "!\n"
+        "interface Ethernet1\n"
+        "   switchport access vlan 20\n"
+        "!\n"
+        "end\n"
+    )
+
+    detail_same = ConfigBackupDetail(
+        id=42,
+        site_id="lab",
+        device_id="sw-edge-01",
+        hostname="sw-edge-01",
+        driver_used="arista_ssh:backup_ro",
+        collected_at="2026-12-09T19:30:00Z",
+        sha256=hashlib.sha256(running_same_stored.encode("utf-8")).hexdigest(),
+        line_count=len(running_same_stored.splitlines()),
+        byte_size=len(running_same_stored.encode("utf-8")),
+        config_text=running_same_stored,
+        startup_config_text=startup_stored,
+    )
+    report_same = _build_unsaved_diff_report(detail_same)
+    assert report_same.identical is True
+    assert report_same.added_lines == 0
+    assert report_same.removed_lines == 0
+    assert report_same.unified_diff == ""
+    assert all(row.tag == "equal" for row in report_same.rows)
+
+    running_changed_stored = running_same_stored.replace(
+        "   switchport access vlan 20\n",
+        "   switchport access vlan 30\n",
+    )
+    detail_changed = detail_same.model_copy(
+        update={
+            "config_text": running_changed_stored,
+            "sha256": hashlib.sha256(running_changed_stored.encode("utf-8")).hexdigest(),
+        }
+    )
+    report_changed = _build_unsaved_diff_report(detail_changed)
+    assert report_changed.identical is False
+    assert report_changed.removed_lines == 1
+    assert report_changed.added_lines == 1
+    assert "-   switchport access vlan 20" in report_changed.unified_diff
+    assert "+   switchport access vlan 30" in report_changed.unified_diff
+    assert "! Command:" not in report_changed.unified_diff
+    assert "Startup-config last modified" not in report_changed.unified_diff
+
+    changed_rows = [row for row in report_changed.rows if row.tag != "equal"]
+    assert len(changed_rows) == 1
+    assert changed_rows[0].left_text == "   switchport access vlan 20"
+    assert changed_rows[0].right_text == "   switchport access vlan 30"
+    assert all(
+        "! Command:" not in row.left_text and "Startup-config last modified" not in row.left_text
+        for row in report_changed.rows
+    )

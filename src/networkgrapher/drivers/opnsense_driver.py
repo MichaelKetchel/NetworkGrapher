@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from networkgrapher.config import settings
+from networkgrapher.discovery.media import classify_media_type
 from networkgrapher.models.site import DeviceTarget
 from networkgrapher.models.topology import (
     ArpEntry,
@@ -210,7 +211,12 @@ class OpnsenseDriver:
             is_up = status_str == "up" or ("up" in flags and "running" in flags)
             is_enabled = bool(item.get("enabled", True)) and status_str != "disabled"
 
-            speed_mbps = _parse_media_speed_mbps(item.get("media") or item.get("media_raw"))
+            raw_media = item.get("media") or item.get("media_raw")
+            speed_mbps = _parse_media_speed_mbps(raw_media)
+            media_type, media_detail = classify_media_type(
+                str(raw_media) if raw_media else None,
+                interface_name=dev_name,
+            )
             mac = _normalize_mac(item.get("macaddr") or item.get("macaddr_hw"))
 
             cidrs: list[str] = []
@@ -285,6 +291,8 @@ class OpnsenseDriver:
                 is_up=is_up,
                 is_enabled=is_enabled,
                 speed_mbps=speed_mbps,
+                media_type=media_type,
+                media_detail=media_detail,
                 mac_address=mac,
                 ip_addresses=cidrs,
                 access_vlan=access_vlan,

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from networkgrapher.backup.collector import backup_device_config, run_site_config_backups
+from networkgrapher.backup.collector import (
+    backup_device_config,
+    run_site_config_backups,
+    strip_volatile_diff_headers,
+)
 from networkgrapher.backup.differ import compute_config_diff
 from networkgrapher.config import settings
 from networkgrapher.discovery.collector import collect_site
@@ -279,13 +284,22 @@ def _build_unsaved_diff_report(detail: ConfigBackupDetail) -> ConfigDiffReport:
             status_code=400,
             detail=f"Backup #{detail.id} does not include a startup/flash config snapshot.",
         )
+    startup_text = strip_volatile_diff_headers(detail.startup_config_text)
+    running_text = strip_volatile_diff_headers(detail.config_text)
     startup_view = detail.model_copy(
         update={
             "driver_used": f"{detail.driver_used} (startup/flash)",
-            "config_text": detail.startup_config_text,
+            "config_text": startup_text,
+            "sha256": hashlib.sha256(startup_text.encode("utf-8")).hexdigest(),
         }
     )
-    return compute_config_diff(startup_view, detail)
+    running_view = detail.model_copy(
+        update={
+            "config_text": running_text,
+            "sha256": hashlib.sha256(running_text.encode("utf-8")).hexdigest(),
+        }
+    )
+    return compute_config_diff(startup_view, running_view)
 
 
 @app.get("/api/sites/{site_id}/backups/{backup_id}/unsaved-diff", response_model=ConfigDiffReport)

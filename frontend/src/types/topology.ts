@@ -35,6 +35,8 @@ export interface InterfaceInfo {
   is_up: boolean
   is_enabled: boolean
   speed_mbps: number | null
+  media_type?: string | null
+  media_detail?: string | null
   mac_address: string | null
   ip_addresses: string[]
   access_vlan: number | null
@@ -177,6 +179,8 @@ export interface TopologyLink {
   target_interface: string
   link_type: LinkType
   speed_mbps: number | null
+  media_type?: string | null
+  media_detail?: string | null
   member_links: number
   vlans: number[]
   vlan_mismatch: number[]
