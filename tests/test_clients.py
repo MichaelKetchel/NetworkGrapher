@@ -323,8 +323,15 @@ def test_opnsense_dhcp_lease_parser_handles_kea_isc_and_dnsmasq():
 
 def test_sonicwall_arp_parser_merges_dynamic_cache_and_static_entries():
     dynamic_cache = [
-        {"ip": "10.0.20.41", "mac": "00:00:5E:00:53:41", "interface": "X0:V20", "status": "dynamic"},
-        {"ip": "10.0.20.42", "mac": "00:00:5e:00:53:42", "interface": "X0:V20"},
+        {
+            "ip_address": "10.0.20.41",
+            "mac_address": "00:00:5E:00:53:41",
+            "interface": "X0:V20",
+            "type": "Dynamic",
+            "vendor": "Example Server Vendor",
+            "expires_in_minutes": 10,
+        },
+        {"ip": "10.0.20.42", "mac": "00:00:5e:00:53:42", "interface": "X0:V20", "vendor": "Unknown"},
     ]
     static_entries = {
         "arp": {
@@ -336,5 +343,8 @@ def test_sonicwall_arp_parser_merges_dynamic_cache_and_static_entries():
     }
     parsed = _extract_sonicwall_arp_entries([dynamic_cache, static_entries])
     assert len(parsed) == 3
-    assert {e.ip for e in parsed} == {"10.0.20.41", "10.0.20.42", "10.0.20.43"}
+    by_ip = {e.ip: e for e in parsed}
+    assert set(by_ip) == {"10.0.20.41", "10.0.20.42", "10.0.20.43"}
     assert all(e.mac == e.mac.lower() for e in parsed)
+    assert by_ip["10.0.20.41"].vendor == "Example Server Vendor"
+    assert by_ip["10.0.20.42"].vendor is None

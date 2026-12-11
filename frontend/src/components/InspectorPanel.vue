@@ -9,7 +9,6 @@ import {
   GitCompare,
   Info,
   Laptop,
-  Layers,
   Link2,
   Monitor,
   Network,
@@ -19,9 +18,11 @@ import {
   X,
   Zap,
 } from 'lucide-vue-next'
-import { useTopologyStore } from '../stores/topology'
-import HistoryPanel from './HistoryPanel.vue'
-import NetBoxAuditPanel from './NetBoxAuditPanel.vue'
+import {
+  extractBackupIdFromWarning,
+  isUnsavedConfigWarning,
+  useTopologyStore,
+} from '../stores/topology'
 
 const store = useTopologyStore()
 const hideVirtualInterfaces = ref(false)
@@ -307,39 +308,6 @@ function togglePortExpand(portName: string) {
   expandedPortName.value = expandedPortName.value === portName ? null : portName
 }
 
-function isUnsavedConfigWarning(warning: string): boolean {
-  return /unsaved\s+(?:running\s+)?config/i.test(warning)
-}
-
-function extractBackupIdFromWarning(warning: string): number | null {
-  const m = warning.match(/\(backup\s+#(\d+)\)/i)
-  return m ? Number(m[1]) : null
-}
-
-function resolveSiteWarningUnsavedDevice(
-  warning: string
-): { deviceId: string; hostname: string; backupId: number | null } | null {
-  if (!isUnsavedConfigWarning(warning) || !store.snapshot) return null
-  const m = warning.match(/^Unsaved config on (.+?)\s+[—-]/i)
-  const hostHint = m?.[1]?.trim()
-  const devices = store.snapshot.devices
-  let dev = hostHint
-    ? devices.find((d) => d.hostname === hostHint) ??
-      devices.find((d) => d.hostname.toLowerCase() === hostHint.toLowerCase())
-    : undefined
-  if (!dev) {
-    dev = devices.find(
-      (d) => d.has_unsaved_config === true && warning.toLowerCase().includes(d.hostname.toLowerCase())
-    )
-  }
-  if (!dev) return null
-  return {
-    deviceId: dev.id,
-    hostname: dev.hostname,
-    backupId: extractBackupIdFromWarning(warning),
-  }
-}
-
 function openUnsavedDiffForDevice(deviceId: string, warningText: string) {
   const backupId = extractBackupIdFromWarning(warningText)
   void store.openDeviceUnsavedDiff(deviceId, { backupId })
@@ -347,7 +315,7 @@ function openUnsavedDiffForDevice(deviceId: string, warningText: string) {
 </script>
 
 <template>
-  <aside class="inspector">
+  <aside v-if="store.selectedDevice || store.selectedLink" class="inspector">
     <!-- DEVICE INSPECTOR -->
     <template v-if="store.selectedDevice">
       <div class="inspector-header">
@@ -877,157 +845,6 @@ function openUnsavedDiffForDevice(deviceId: string, warningText: string) {
         </div>
       </div>
     </template>
-
-    <!-- NETBOX AUDIT -->
-    <template v-else-if="store.showNetboxAudit">
-      <NetBoxAuditPanel />
-    </template>
-
-    <!-- HISTORY, DRIFT & CONFIG BACKUPS -->
-    <template v-else-if="store.showHistoryPanel">
-      <HistoryPanel />
-    </template>
-
-    <!-- SITE OVERVIEW (HA Groups, VLANs, Subnets, Warnings) -->
-    <template v-else-if="store.snapshot">
-      <div class="inspector-header">
-        <div>
-          <div class="eyebrow"><Network :size="12" /> Site Overview</div>
-          <h2>{{ store.snapshot.site_name }}</h2>
-        </div>
-      </div>
-
-      <div v-if="store.snapshot.warnings.length" class="section">
-        <h3><AlertTriangle :size="13" /> Warnings ({{ store.snapshot.warnings.length }})</h3>
-        <div class="list-stack">
-          <div v-for="(w, i) in store.snapshot.warnings" :key="i" class="alert alert-warn">
-            <AlertTriangle :size="14" class="alert-icon" />
-            <div class="alert-body">
-              <span>{{ w }}</span>
-              <div v-if="resolveSiteWarningUnsavedDevice(w)" class="alert-actions">
-                <button
-                  type="button"
-                  class="alert-action-btn"
-                  :disabled="store.unsavedDiffLoadingDeviceId === resolveSiteWarningUnsavedDevice(w)!.deviceId"
-                  title="Compare saved startup/flash config against live running config"
-                  @click="openUnsavedDiffForDevice(resolveSiteWarningUnsavedDevice(w)!.deviceId, w)"
-                >
-                  <RefreshCw
-                    v-if="store.unsavedDiffLoadingDeviceId === resolveSiteWarningUnsavedDevice(w)!.deviceId"
-                    :size="11"
-                    class="spin"
-                  />
-                  <GitCompare v-else :size="11" />
-                  {{
-                    store.unsavedDiffLoadingDeviceId === resolveSiteWarningUnsavedDevice(w)!.deviceId
-                      ? 'Loading diff…'
-                      : 'Diff Running vs Flash'
-                  }}
-                </button>
-                <button
-                  type="button"
-                  class="alert-action-btn alert-action-subtle"
-                  title="Inspect this device"
-                  @click="store.selectDevice(resolveSiteWarningUnsavedDevice(w)!.deviceId)"
-                >
-                  Inspect
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="store.snapshot.ha_groups?.length" class="section">
-        <h3><Link2 :size="13" /> Clusters &amp; HA / MLAG ({{ store.snapshot.ha_groups.length }})</h3>
-        <div class="list-stack">
-          <div v-for="grp in store.snapshot.ha_groups" :key="grp.id" class="ha-card">
-            <div class="list-title">
-              <span class="mono">{{ grp.protocol.toUpperCase() }} · {{ grp.name }}</span>
-              <span class="tag" :class="grp.state === 'active' || grp.state === 'configured' ? 'tag-ok' : 'tag-warn'">
-                {{ grp.state }}
-              </span>
-            </div>
-            <div class="chip-list" style="margin-top: 6px">
-              <button
-                v-for="did in grp.device_ids"
-                :key="did"
-                class="chip"
-                @click="store.selectDevice(did)"
-              >
-                {{ deviceNameById[did] || did }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="store.clientCount > 0" class="section">
-        <div class="section-head">
-          <h3><Laptop :size="13" /> End-Device Clients ({{ store.clientCount }})</h3>
-          <button class="chip" @click="store.showClients = !store.showClients">
-            {{ store.showClients ? 'Hide on Canvas' : 'Show on Canvas' }}
-          </button>
-        </div>
-        <div class="subtext">
-          Correlated from switch FDB tables, ARP/DHCP leases, DNS PTR, and OUI vendors.
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="section-head">
-          <h3><Layers :size="13" /> VLANs ({{ store.snapshot.vlans.length }})</h3>
-          <span class="hint">Click to trace</span>
-        </div>
-        <div class="list-stack">
-          <button
-            v-for="v in store.snapshot.vlans"
-            :key="v.vlan_id"
-            class="list-item"
-            :class="{ active: store.selectedVlanId === v.vlan_id }"
-            @click="store.toggleVlanFilter(v.vlan_id)"
-          >
-            <div class="list-title">
-              <span class="mono">VLAN {{ v.vlan_id }}</span>
-              <span class="name-muted">{{ v.name }}</span>
-            </div>
-            <div class="subtext">
-              {{ v.device_ids.length }} devices · {{ v.link_ids.length }} links
-              <span v-if="v.subnets.length"> · {{ v.subnets.join(', ') }}</span>
-            </div>
-          </button>
-          <div v-if="store.snapshot.vlans.length === 0" class="subtext">No VLANs discovered yet.</div>
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="section-head">
-          <h3><Network :size="13" /> L3 Subnets ({{ store.snapshot.subnets.length }})</h3>
-          <span class="hint">Click to trace</span>
-        </div>
-        <div class="list-stack">
-          <button
-            v-for="sub in store.snapshot.subnets"
-            :key="sub.cidr"
-            class="list-item"
-            :class="{ active: store.selectedSubnetCidr === sub.cidr }"
-            @click="store.toggleSubnetFilter(sub.cidr)"
-          >
-            <div class="list-title">
-              <span class="mono">{{ sub.cidr }}</span>
-              <span v-if="sub.vlan_id" class="tag">VLAN {{ sub.vlan_id }}</span>
-            </div>
-            <div class="subtext">
-              {{ sub.device_ids.length }} L3 nodes · {{ sub.arp_host_count }} ARP hosts
-              <span v-if="sub.gateway_device_ids.length">
-                · GW: {{ sub.gateway_device_ids.map((g) => deviceNameById[g] || g).join(', ') }}
-              </span>
-            </div>
-          </button>
-          <div v-if="store.snapshot.subnets.length === 0" class="subtext">No subnets discovered yet.</div>
-        </div>
-      </div>
-    </template>
   </aside>
 </template>
 
@@ -1043,6 +860,18 @@ function openUnsavedDiffForDevice(deviceId: string, warningText: string) {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+@media (max-width: 1280px) {
+  .inspector {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    max-width: calc(100vw - 62px);
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.55);
+  }
 }
 
 .inspector-header {

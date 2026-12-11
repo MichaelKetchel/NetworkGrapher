@@ -1,6 +1,12 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { api } from '../api/client'
+import {
+  loadUserViewPreferences,
+  saveUserViewPreferences,
+  type EdgeRoutingMode,
+  type LayoutDirection,
+} from '../services/userPreferences'
 import type {
   ConfigBackupDetail,
   ConfigBackupSummary,
@@ -15,27 +21,19 @@ import type {
   TopologySnapshot,
 } from '../types/topology'
 
+export type { EdgeRoutingMode, LayoutDirection }
+export type ToolPanel = 'overview' | 'history' | 'netbox' | null
+
+export function isUnsavedConfigWarning(warning: string): boolean {
+  return /unsaved\s+(?:running\s+)?config/i.test(warning)
+}
+
+export function extractBackupIdFromWarning(warning: string): number | null {
+  const m = warning.match(/\(backup\s+#(\d+)\)/i)
+  return m ? Number(m[1]) : null
+}
+
 const ACTIVE_SITE_STORAGE_KEY = 'networkgrapher:activeSiteId'
-const LAYOUT_DIR_STORAGE_KEY = 'networkgrapher:layoutDirection'
-
-export type LayoutDirection = 'TB' | 'LR'
-
-function readSavedLayoutDirection(): LayoutDirection {
-  try {
-    const val = window.localStorage.getItem(LAYOUT_DIR_STORAGE_KEY)
-    return val === 'LR' ? 'LR' : 'TB'
-  } catch {
-    return 'TB'
-  }
-}
-
-function writeSavedLayoutDirection(dir: LayoutDirection): void {
-  try {
-    window.localStorage.setItem(LAYOUT_DIR_STORAGE_KEY, dir)
-  } catch {
-    // Ignore storage errors
-  }
-}
 
 function readSavedSiteId(): string | null {
   try {
@@ -67,29 +65,26 @@ export const useTopologyStore = defineStore('topology', () => {
   const selectedVlanId = ref<number | null>(null)
   const selectedSubnetCidr = ref<string | null>(null)
 
-  // Canvas clutter, edge layer & edge routing toggles
-  const hideUnnamedEndpoints = ref<boolean>(true)
-  const showInferredLinks = ref<boolean>(true)
-  const showHypervisors = ref<boolean>(true)
-  const showGuests = ref<boolean>(false)
-  const showClients = ref<boolean>(false)
-  const edgeRoutingMode = ref<'curved' | 'orthogonal'>('curved')
-  const layoutDirection = ref<LayoutDirection>(readSavedLayoutDirection())
+  // Canvas clutter, edge layer & edge routing toggles (persisted per browser/user profile)
+  const initialPrefs = loadUserViewPreferences()
+  const hideUnnamedEndpoints = ref<boolean>(initialPrefs.hideUnnamedEndpoints)
+  const showInferredLinks = ref<boolean>(initialPrefs.showInferredLinks)
+  const showHypervisors = ref<boolean>(initialPrefs.showHypervisors)
+  const showGuests = ref<boolean>(initialPrefs.showGuests)
+  const showClients = ref<boolean>(initialPrefs.showClients)
+  const edgeRoutingMode = ref<EdgeRoutingMode>(initialPrefs.edgeRoutingMode)
+  const layoutDirection = ref<LayoutDirection>(initialPrefs.layoutDirection)
   const hiddenNodeIds = ref<string[]>([])
 
-  function setLayoutDirection(dir: LayoutDirection) {
-    layoutDirection.value = dir
-    writeSavedLayoutDirection(dir)
-  }
-
-  // Inspector selection, NetBox audit & Phase 2 history/backups state
+  // Left workspace drawer state & contextual right inspector selection
+  const activeToolPanel = ref<ToolPanel>(initialPrefs.leftDrawerOpen ? 'overview' : null)
   const selectedDeviceId = ref<string | null>(null)
   const selectedLinkId = ref<string | null>(null)
   const netboxAudit = ref<NetBoxAuditReport | null>(null)
   const netboxLoading = ref(false)
-  const showNetboxAudit = ref(false)
+  const showNetboxAudit = computed(() => activeToolPanel.value === 'netbox')
 
-  const showHistoryPanel = ref(false)
+  const showHistoryPanel = computed(() => activeToolPanel.value === 'history')
   const snapshots = ref<SnapshotSummary[]>([])
   const driftReport = ref<TopologyDriftReport | null>(null)
   const driftLoading = ref(false)
@@ -99,6 +94,35 @@ export const useTopologyStore = defineStore('topology', () => {
   const unsavedDiffLoadingDeviceId = ref<string | null>(null)
   const activeConfigViewer = ref<ConfigBackupDetail | null>(null)
   const activeConfigDiff = ref<ConfigDiffReport | null>(null)
+
+  watch(
+    [
+      hideUnnamedEndpoints,
+      showInferredLinks,
+      showHypervisors,
+      showGuests,
+      showClients,
+      edgeRoutingMode,
+      layoutDirection,
+      activeToolPanel,
+    ],
+    () => {
+      saveUserViewPreferences({
+        hideUnnamedEndpoints: hideUnnamedEndpoints.value,
+        showInferredLinks: showInferredLinks.value,
+        showHypervisors: showHypervisors.value,
+        showGuests: showGuests.value,
+        showClients: showClients.value,
+        edgeRoutingMode: edgeRoutingMode.value,
+        layoutDirection: layoutDirection.value,
+        leftDrawerOpen: activeToolPanel.value !== null,
+      })
+    }
+  )
+
+  function setLayoutDirection(dir: LayoutDirection) {
+    layoutDirection.value = dir
+  }
 
   const MAC_ONLY_RE = /^([0-9a-f]{2}[:.-]){5}[0-9a-f]{2}$|^([0-9a-f]{4}\.){2}[0-9a-f]{4}$/i
 
@@ -263,8 +287,7 @@ export const useTopologyStore = defineStore('topology', () => {
     selectedVlanId.value = null
     selectedSubnetCidr.value = null
     netboxAudit.value = null
-    showNetboxAudit.value = false
-    showHistoryPanel.value = false
+    activeToolPanel.value = activeToolPanel.value !== null ? 'overview' : null
     snapshots.value = []
     driftReport.value = null
     configBackups.value = []
@@ -356,10 +379,7 @@ export const useTopologyStore = defineStore('topology', () => {
 
   async function runNetboxAudit(forceRefresh = true) {
     if (!activeSiteId.value) return
-    showHistoryPanel.value = false
-    showNetboxAudit.value = true
-    selectedDeviceId.value = null
-    selectedLinkId.value = null
+    activeToolPanel.value = 'netbox'
     if (!forceRefresh && netboxAudit.value?.site_id === activeSiteId.value) {
       return
     }
@@ -375,15 +395,12 @@ export const useTopologyStore = defineStore('topology', () => {
   }
 
   function closeNetboxAudit() {
-    showNetboxAudit.value = false
+    closeToolPanel()
   }
 
   async function openHistoryPanel(forceRefresh = false) {
     if (!activeSiteId.value) return
-    showNetboxAudit.value = false
-    showHistoryPanel.value = true
-    selectedDeviceId.value = null
-    selectedLinkId.value = null
+    activeToolPanel.value = 'history'
     if (!forceRefresh && snapshots.value.length > 0 && driftReport.value?.site_id === activeSiteId.value) {
       return
     }
@@ -391,7 +408,29 @@ export const useTopologyStore = defineStore('topology', () => {
   }
 
   function closeHistoryPanel() {
-    showHistoryPanel.value = false
+    closeToolPanel()
+  }
+
+  function openToolPanel(panel: Exclude<ToolPanel, null>) {
+    if (panel === 'overview') {
+      activeToolPanel.value = 'overview'
+    } else if (panel === 'history') {
+      void openHistoryPanel(false)
+    } else if (panel === 'netbox') {
+      void runNetboxAudit(false)
+    }
+  }
+
+  function toggleToolPanel(panel: Exclude<ToolPanel, null>) {
+    if (activeToolPanel.value === panel) {
+      closeToolPanel()
+    } else {
+      openToolPanel(panel)
+    }
+  }
+
+  function closeToolPanel() {
+    activeToolPanel.value = null
   }
 
   async function loadHistoryAndDrift(fromId?: number, toId?: number) {
@@ -516,6 +555,11 @@ export const useTopologyStore = defineStore('topology', () => {
     selectedLinkId.value = id
   }
 
+  function clearSelection() {
+    selectedDeviceId.value = null
+    selectedLinkId.value = null
+  }
+
   return {
     sites,
     activeSiteId,
@@ -549,6 +593,10 @@ export const useTopologyStore = defineStore('topology', () => {
     selectedLinkId,
     selectedDevice,
     selectedLink,
+    activeToolPanel,
+    openToolPanel,
+    toggleToolPanel,
+    closeToolPanel,
     netboxAudit,
     netboxLoading,
     showNetboxAudit,
@@ -588,6 +636,7 @@ export const useTopologyStore = defineStore('topology', () => {
     clearFilters,
     selectDevice,
     selectLink,
+    clearSelection,
   }
 })
 

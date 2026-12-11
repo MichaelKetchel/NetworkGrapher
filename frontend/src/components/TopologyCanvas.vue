@@ -439,7 +439,7 @@ function handleEdgeClick({ edge }: { edge: Edge }) {
 }
 
 function handlePaneClick() {
-  store.selectDevice(null)
+  store.clearSelection()
 }
 
 async function handleNodeDragStop({ node }: { node: Node }) {
@@ -563,6 +563,7 @@ defineExpose({
 .canvas-wrapper {
   position: relative;
   flex: 1;
+  min-width: 0;
   height: 100%;
   background: #0b1120;
 }

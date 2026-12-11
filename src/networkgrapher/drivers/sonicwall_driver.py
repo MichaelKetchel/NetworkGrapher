@@ -21,7 +21,7 @@ from networkgrapher.models.topology import (
 
 
 def _extract_sonicwall_arp_entries(payloads: list[Any]) -> list[ArpEntry]:
-    """Normalize SonicOS static (/arp/entries) and dynamic (/reporting/arp/cache) ARP payloads."""
+    """Normalize SonicOS static (/arp/entries) and dynamic (/reporting/arp/caches) ARP payloads."""
     entries: list[ArpEntry] = []
     seen: set[tuple[str, str]] = set()
     for payload in payloads:
@@ -29,9 +29,11 @@ def _extract_sonicwall_arp_entries(payloads: list[Any]) -> list[ArpEntry]:
             raw_list = payload
         elif isinstance(payload, dict):
             raw_list = (
-                payload.get("arp_cache")
+                payload.get("arp_caches")
+                or payload.get("arp_cache")
                 or payload.get("entries")
                 or payload.get("arp", {}).get("entries", [])
+                or payload.get("arp", {}).get("caches", [])
                 or payload.get("arp", {}).get("cache", [])
             )
         else:
@@ -52,7 +54,9 @@ def _extract_sonicwall_arp_entries(payloads: list[Any]) -> list[ArpEntry]:
             seen.add(key)
             iface = str(entry.get("interface") or entry.get("interface_name") or "").strip()
             hostname = str(entry.get("name") or entry.get("hostname") or "").strip() or None
-            entries.append(ArpEntry(interface=iface, ip=ip, mac=mac, hostname=hostname))
+            raw_vendor = str(entry.get("vendor") or "").strip()
+            vendor = raw_vendor if raw_vendor and raw_vendor.lower() != "unknown" else None
+            entries.append(ArpEntry(interface=iface, ip=ip, mac=mac, hostname=hostname, vendor=vendor))
     return entries
 
 
@@ -127,8 +131,12 @@ class SonicWallDriver:
                 version_data = await self._safe_get(client, "/version", req_headers, warnings)
                 ifaces_data = await self._safe_get(client, "/interfaces/ipv4", req_headers, warnings)
                 arp_cache_data = await self._safe_get(
-                    client, "/reporting/arp/cache", req_headers, warnings, optional=True
+                    client, "/reporting/arp/caches", req_headers, warnings, optional=True
                 )
+                if not arp_cache_data:
+                    arp_cache_data = await self._safe_get(
+                        client, "/reporting/arp/cache", req_headers, warnings, optional=True
+                    )
                 arp_data = await self._safe_get(client, "/arp/entries", req_headers, warnings, optional=True)
                 routes_data = await self._safe_get(client, "/route-policies/ipv4", req_headers, warnings, optional=True)
             finally:

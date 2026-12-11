@@ -1,17 +1,36 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { Clock, Database, Eye, EyeOff, LayoutGrid, Lock, Network, RefreshCw, X } from 'lucide-vue-next'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { Eye, EyeOff, LayoutGrid, Lock, Network, RefreshCw, X } from 'lucide-vue-next'
 import ConfigModal from './components/ConfigModal.vue'
 import InspectorPanel from './components/InspectorPanel.vue'
 import TopologyCanvas from './components/TopologyCanvas.vue'
+import WorkspaceSidebar from './components/WorkspaceSidebar.vue'
 import { useTopologyStore } from './stores/topology'
 
 const store = useTopologyStore()
 const canvasRef = ref<InstanceType<typeof TopologyCanvas> | null>(null)
 const showHiddenMenu = ref(false)
 
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (store.activeConfigViewer || store.activeConfigDiff) {
+    store.closeConfigModal()
+    return
+  }
+  const tag = (document.activeElement as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+  if (store.selectedDeviceId || store.selectedLinkId) {
+    store.clearSelection()
+  }
+}
+
 onMounted(() => {
   void store.loadSites()
+  window.addEventListener('keydown', handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
 })
 
 function onSiteChange(event: Event) {
@@ -148,26 +167,6 @@ function toggleLayoutDirection() {
         <button class="btn btn-secondary" :disabled="!store.snapshot?.devices.length" @click="handleAutoLayout">
           <LayoutGrid :size="14" /> Auto-Layout
         </button>
-        <button
-          class="btn"
-          :class="store.showHistoryPanel ? 'btn-active' : 'btn-secondary'"
-          :disabled="!store.activeSiteId"
-          title="View topology drift history and read-only config backups"
-          @click="store.showHistoryPanel && !store.selectedDevice && !store.selectedLink ? store.closeHistoryPanel() : store.openHistoryPanel(false)"
-        >
-          <Clock :size="14" /> History
-        </button>
-        <button
-          v-if="store.activeSite?.has_netbox"
-          class="btn"
-          :class="store.showNetboxAudit ? 'btn-active' : 'btn-secondary'"
-          :disabled="store.netboxLoading || !store.snapshot?.devices.length"
-          title="Compare live discovered topology against NetBox (read-only)"
-          @click="store.showNetboxAudit && !store.selectedDevice && !store.selectedLink ? store.closeNetboxAudit() : store.runNetboxAudit(false)"
-        >
-          <Database :size="14" />
-          {{ store.netboxLoading ? 'Auditing…' : 'NetBox Audit' }}
-        </button>
         <button class="btn btn-primary" :disabled="store.discovering || !store.activeSiteId" @click="store.runDiscovery()">
           <RefreshCw :size="14" :class="{ spin: store.discovering }" />
           {{ store.discovering ? 'Discovering…' : 'Discover (Read-Only)' }}
@@ -180,6 +179,7 @@ function toggleLayoutDirection() {
     </div>
 
     <main class="workspace">
+      <WorkspaceSidebar />
       <TopologyCanvas ref="canvasRef" />
       <InspectorPanel />
     </main>
@@ -450,6 +450,7 @@ function toggleLayoutDirection() {
 }
 
 .workspace {
+  position: relative;
   flex: 1;
   display: flex;
   min-height: 0;
